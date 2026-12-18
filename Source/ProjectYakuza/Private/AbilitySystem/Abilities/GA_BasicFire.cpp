@@ -205,7 +205,7 @@ bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDire
 		return false;
 	}
 	
-	if (RayOrigin.ContainsNaN() || RayDirection.ContainsNaN() || FMath::IsNearlyZero(RayDirection.Size()))
+	if (RayOrigin.ContainsNaN() || RayDirection.ContainsNaN() || FMath::IsNearlyZero(RayDirection.Z))
 	{
 		return false;
 	}

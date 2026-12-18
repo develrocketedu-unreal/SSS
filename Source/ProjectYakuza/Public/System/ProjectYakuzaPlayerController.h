@@ -37,14 +37,6 @@ private:
 	TWeakObjectPtr<UEnhancedInputComponent> MovementInputComponent;
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> MovementInputSubsystem;
 	uint32 MovementBindingHandle = 0;
-	
-	// attack input functions
-	void Fire();
-	
-	UPROPERTY(EditDefaultsOnly, Category = "Input")
-	TObjectPtr<UInputAction> FireAction;
-	
-	uint32 FireBindingHandle = 0;
 };
 
 
