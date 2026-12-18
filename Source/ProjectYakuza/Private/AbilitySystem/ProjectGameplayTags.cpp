@@ -14,4 +14,5 @@ namespace ProjectGameplayTags
 	UE_DEFINE_GAMEPLAY_TAG(Ability_Test_SelfDamage, "Ability.Test.SelfDamage");
 	UE_DEFINE_GAMEPLAY_TAG(Ability_Test_Heal, "Ability.Test.Heal");
 	UE_DEFINE_GAMEPLAY_TAG(Cooldown_Test_SelfDamage, "Cooldown.Test.SelfDamage");
+	UE_DEFINE_GAMEPLAY_TAG(Ability_Attack_BasicFire, "Ability.Attack.BasicFire");
 }

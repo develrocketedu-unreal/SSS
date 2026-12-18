@@ -12,6 +12,9 @@
 #include "InputMappingContext.h"
 #include "Math/RotationMatrix.h"
 #include "ProjectYakuza.h"
+#include "AbilitySystemInterface.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
 
 void AProjectYakuzaPlayerController::SetupInputComponent()
 {
@@ -88,4 +91,8 @@ void AProjectYakuzaPlayerController::RemoveMovementInput()
 
 	MovementInputComponent.Reset();
 	MovementInputSubsystem.Reset();
+}
+
+void AProjectYakuzaPlayerController::Fire()
+{
 }

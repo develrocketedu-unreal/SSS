@@ -18,18 +18,7 @@ class AProjectYakuzaCharacter : public ABaseCharacter
 {
 	GENERATED_BODY()
 
-private:
-
-	/** Top down camera */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<UCameraComponent> TopDownCameraComponent;
-
-	/** Camera boom positioning the camera above the character */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
-	TObjectPtr<USpringArmComponent> CameraBoom;
-
 public:
-
 	/** Constructor */
 	AProjectYakuzaCharacter();
 
@@ -44,6 +33,31 @@ public:
 
 	/** Returns the Camera Boom component **/
 	USpringArmComponent* GetCameraBoom() const { return CameraBoom.Get(); }
+	
+	UFUNCTION(BlueprintCallable, Category = "Combat")
+	bool StartAutoAttack();
 
+	UFUNCTION(BlueprintCallable, Category = "Combat")
+	void StopAutoAttack();
+
+	virtual void NotifyControllerChanged() override;
+
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	
+private:
+	/** Top down camera */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UCameraComponent> TopDownCameraComponent;
+
+	/** Camera boom positioning the camera above the character */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<USpringArmComponent> CameraBoom;
+	
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Test")
+	bool bAutoStartAttackForTesting = false;
+
+	bool bAutoAttackReady = false;
+
+	void TryStartTestAutoAttack();
 };
 

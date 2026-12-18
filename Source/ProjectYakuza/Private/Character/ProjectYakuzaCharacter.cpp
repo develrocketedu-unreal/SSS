@@ -11,6 +11,8 @@
 #include "GameFramework/SpringArmComponent.h"
 #include "Materials/Material.h"
 #include "Engine/World.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
 
 AProjectYakuzaCharacter::AProjectYakuzaCharacter()
 {
@@ -52,7 +54,8 @@ void AProjectYakuzaCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// stub
+	bAutoAttackReady = true;
+	TryStartTestAutoAttack();
 }
 
 void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
@@ -60,4 +63,68 @@ void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
 
 	// stub
+}
+
+bool AProjectYakuzaCharacter::StartAutoAttack()
+{
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	
+	if (!bAutoAttackReady
+		|| !IsValid(ASC)
+		|| !GetController()
+		|| !IsLocallyControlled())
+	{
+		return false;
+	}
+	
+	FGameplayTagContainer AbilityTags;
+	AbilityTags.AddTag(ProjectGameplayTags::Ability_Attack_BasicFire);
+	
+	return ASC->TryActivateAbilitiesByTag(AbilityTags, false);
+}
+
+void AProjectYakuzaCharacter::StopAutoAttack()
+{
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	
+	if (!IsValid(ASC))
+	{
+		return;
+	}
+
+	FGameplayTagContainer AbilityTags;
+	AbilityTags.AddTag(ProjectGameplayTags::Ability_Attack_BasicFire);
+
+	ASC->CancelAbilities(&AbilityTags);
+}
+
+void AProjectYakuzaCharacter::NotifyControllerChanged()
+{
+	Super::NotifyControllerChanged();
+	
+	if (!GetController() || !IsLocallyControlled())
+	{
+		StopAutoAttack();
+
+		return;
+	}
+
+	TryStartTestAutoAttack();
+}
+
+void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	bAutoAttackReady = false;
+
+	StopAutoAttack();
+	
+	Super::EndPlay(EndPlayReason);
+}
+
+void AProjectYakuzaCharacter::TryStartTestAutoAttack()
+{
+	if (bAutoStartAttackForTesting && bAutoAttackReady && GetController() && IsLocallyControlled())
+	{
+		StartAutoAttack();
+	}
 }
