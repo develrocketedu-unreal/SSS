@@ -7,6 +7,14 @@
 #include "Engine/HitResult.h"
 #include "GameFramework/Actor.h"
 #include "Stats/Stats.h"
+#include "AbilitySystemInterface.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
+#include "Character/EnemyCharacter.h"
+#include "GameplayEffect.h"
+#include "GameplayEffectTypes.h"
+#include "ProjectYakuza.h"
 
 void UProjectileSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
@@ -72,8 +80,10 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 #if ENABLE_DRAW_DEBUG
 			DrawDebugPoint(World, HitResult.ImpactPoint, 15.0f, FColor::Red, false, 0.5f);
 #endif
-			
+			const FProjectileData HitProjectile = Projectile;
 			ActiveProjectiles.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+			ApplyProjectileDamage(HitProjectile, HitResult);
+			
 			continue;
 		}
 		
@@ -97,6 +107,67 @@ bool UProjectileSubsystem::DoesSupportWorldType(EWorldType::Type WorldType) cons
 	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
 }
 
+void UProjectileSubsystem::ApplyProjectileDamage(const FProjectileData& Projectile, const FHitResult& HitResult)
+{
+	AActor* SourceActor = Projectile.SourceActor.Get();
+	AActor* TargetActor = HitResult.GetActor();
+
+	if (!IsValid(SourceActor) || !IsValid(TargetActor) || SourceActor == TargetActor)
+	{
+		return;
+	}
+	
+	AEnemyCharacter* TargetEnemy = Cast<AEnemyCharacter>(TargetActor);
+
+	if (!IsValid(TargetEnemy) || TargetEnemy->IsDead())
+	{
+		return;
+	}
+	
+	IAbilitySystemInterface* SourceInterface = Cast<IAbilitySystemInterface>(SourceActor);
+
+	if (!SourceInterface)
+	{
+		return;
+	}
+	
+	UAbilitySystemComponent* SourceASC = SourceInterface->GetAbilitySystemComponent();
+	UAbilitySystemComponent* TargetASC = TargetEnemy->GetAbilitySystemComponent();
+
+	if (!IsValid(SourceASC)
+		|| !IsValid(TargetASC)
+		|| !Projectile.DamageEffectClass.IsValid()
+		|| !FMath::IsFinite(Projectile.Damage)
+		|| Projectile.Damage <= 0.0f)
+	{
+		return;
+	}
+	
+	if (!TargetASC->HasAttributeSetForAttribute(UBaseAttributeSet::GetHealthAttribute()))
+	{
+		return;
+	}
+
+	FGameplayEffectContextHandle EffectContext = SourceASC->MakeEffectContext();
+	EffectContext.AddHitResult(HitResult, true);
+
+	TSubclassOf<UGameplayEffect> EffectClass = Projectile.DamageEffectClass.Get();
+	FGameplayEffectSpecHandle SpecHandle = SourceASC->MakeOutgoingSpec(EffectClass, 1.0f, EffectContext);
+
+	if (!SpecHandle.IsValid())
+	{
+		UE_LOG(
+			LogProjectYakuza,
+			Warning,
+			TEXT("Failed to create projectile damage spec."));
+
+		return;
+	}
+	
+	SpecHandle.Data->SetSetByCallerMagnitude(ProjectGameplayTags::Data_Damage, -Projectile.Damage);
+	SourceASC->ApplyGameplayEffectSpecToTarget(*SpecHandle.Data.Get(), TargetASC);
+}
+
 TStatId UProjectileSubsystem::GetStatId() const
 {
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UProjectileSubsystem, STATGROUP_Tickables);
@@ -114,9 +185,12 @@ bool UProjectileSubsystem::SpawnProjectile(const FProjectileSpawnParams& Params)
 		|| !FMath::IsFinite(Params.Speed)
 		|| !FMath::IsFinite(Params.LifeTime)
 		|| !FMath::IsFinite(Params.CollisionRadius)
+		|| !FMath::IsFinite(Params.Damage)
 		|| Params.Speed <= 0.0f
 		|| Params.LifeTime <= 0.0f
-		|| Params.CollisionRadius <= 0.0f)
+		|| Params.CollisionRadius <= 0.0f
+		|| Params.Damage <= 0.0f
+		|| !Params.DamageEffectClass)
 	{
 		return false;
 	}
@@ -137,6 +211,9 @@ bool UProjectileSubsystem::SpawnProjectile(const FProjectileSpawnParams& Params)
 	Projectile.CollisionRadius = Params.CollisionRadius;
 
 	Projectile.SourceActor = Params.SourceActor;
+	
+	Projectile.Damage = Params.Damage;
+	Projectile.DamageEffectClass = Params.DamageEffectClass.Get();
 
 	return true;
 }

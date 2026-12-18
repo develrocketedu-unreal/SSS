@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 #include "Abilities/GameplayAbility.h"
 #include "TimerManager.h"
+#include "Templates/SubclassOf.h"
 #include "GA_BasicFire.generated.h"
 
 class UAbilitySystemComponent;
 class UWorld;
+class UGameplayEffect;
 
 struct FOnAttributeChangeData;
 
@@ -40,6 +42,12 @@ protected:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "Projectile", meta = (ClampMin = "0.1"))
 	float ProjectileCollisionRadius = 8.0f;
+	
+	UPROPERTY(EditDefaultsOnly, Category = "Damage", meta = (ClampMin = "0.0"))
+	float ProjectileDamage = 20.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Damage")
+	TSubclassOf<UGameplayEffect> DamageEffectClass;
 	
 private:
 	void FireAndScheduleNext();

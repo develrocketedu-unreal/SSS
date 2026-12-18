@@ -5,6 +5,8 @@
 #include "Combat/Projectile/ProjectileTypes.h"
 #include "ProjectileSubsystem.generated.h"
 
+struct FHitResult;
+
 UCLASS()
 class PROJECTYAKUZA_API UProjectileSubsystem : public UTickableWorldSubsystem
 {
@@ -25,5 +27,7 @@ protected:
 	virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
 
 private:
+	void ApplyProjectileDamage(const FProjectileData& Projectile, const FHitResult& HitResult);
+
 	TArray<FProjectileData> ActiveProjectiles;
 };
