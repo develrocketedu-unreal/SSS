@@ -24,6 +24,7 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	// move input functions
 	void Move(const FInputActionValue& Value);
 	void RemoveMovementInput();
 
