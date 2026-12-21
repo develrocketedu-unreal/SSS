@@ -6,6 +6,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "AI/EnemyAIController.h"
 #include "ProjectYakuza.h"
 
 AEnemyCharacter::AEnemyCharacter()
@@ -20,6 +21,31 @@ AEnemyCharacter::AEnemyCharacter()
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;
+	
+	AIControllerClass = AEnemyAIController::StaticClass();
+	AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
+	AutoPossessPlayer = EAutoReceiveInput::Disabled;
+	
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationYaw = false;
+	bUseControllerRotationRoll = false;
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	
+	Movement->bOrientRotationToMovement = true;
+	Movement->bUseControllerDesiredRotation = false;
+	Movement->RotationRate = FRotator(0.0f, 540.0f, 0.0f);
+	
+	Movement->MaxWalkSpeed = 180.0f;
+	Movement->MaxAcceleration = 2048.0f;
+
+	Movement->bConstrainToPlane = false;
+	
+	bCanAffectNavigationGeneration = false;
+
+	GetCapsuleComponent()->SetCanEverAffectNavigation(false);
+
+	GetMesh()->SetCanEverAffectNavigation(false);
 }
 
 bool AEnemyCharacter::IsDead() const
@@ -95,6 +121,11 @@ void AEnemyCharacter::HandleDeath()
 	{
 		ASC->AddLooseGameplayTag(ProjectGameplayTags::State_Dead);
 		ASC->CancelAllAbilities();
+	}
+	
+	if (AEnemyAIController* EnemyAI = Cast<AEnemyAIController>(GetController()))
+	{
+		EnemyAI->StopChasing();
 	}
 
 	GetCharacterMovement()->StopMovementImmediately();
