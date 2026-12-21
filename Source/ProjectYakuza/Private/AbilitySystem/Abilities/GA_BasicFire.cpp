@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
+#include "GameplayEffect.h"
 #include "ProjectYakuza.h"
 
 UGA_BasicFire::UGA_BasicFire()
@@ -51,6 +52,18 @@ void UGA_BasicFire::ActivateAbility(
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
 		
+		return;
+	}
+	
+	if (!DamageEffectClass || !FMath::IsFinite(ProjectileDamage) || ProjectileDamage <= 0.0f)
+	{
+		UE_LOG(
+			LogProjectYakuza,
+			Error,
+			TEXT("BasicFire has invalid damage settings."));
+
+		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
+
 		return;
 	}
 	
@@ -176,6 +189,9 @@ bool UGA_BasicFire::FireProjectile()
 	Params.Speed = ProjectileSpeed;
 	Params.LifeTime = ProjectileLifeTime;
 	Params.CollisionRadius = ProjectileCollisionRadius;
+	
+	Params.Damage = ProjectileDamage;
+	Params.DamageEffectClass = DamageEffectClass;
 
 	return ProjectileSubsystem->SpawnProjectile(Params);
 }
