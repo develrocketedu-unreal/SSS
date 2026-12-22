@@ -24,6 +24,8 @@ namespace
 {
 	constexpr double MoveUpdateIntervalSeconds = 0.10;
 	constexpr double MoveDestinationToleranceCm = 10.0;
+	constexpr double PathTurnSmoothingSeconds = 0.14;
+	constexpr double PathTurnToleranceDegrees = 1.0;
 }
 
 void AProjectYakuzaPlayerController::SetupInputComponent()
@@ -53,7 +55,7 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 
 	MovementInputComponent = EnhancedInput;
 	MovementStartBindingHandle = EnhancedInput->BindAction(
-		MoveAction, ETriggerEvent::Started, this, &AProjectYakuzaPlayerController::ResetMoveUpdateTime).GetHandle();
+		MoveAction, ETriggerEvent::Started, this, &AProjectYakuzaPlayerController::OnMoveStarted).GetHandle();
 	MovementBindingHandle = EnhancedInput->BindAction(
 		MoveAction, ETriggerEvent::Triggered, this, &AProjectYakuzaPlayerController::Move).GetHandle();
 
@@ -70,9 +72,11 @@ void AProjectYakuzaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayR
 	Super::EndPlay(EndPlayReason);
 }
 
-void AProjectYakuzaPlayerController::ResetMoveUpdateTime()
+void AProjectYakuzaPlayerController::OnMoveStarted()
 {
 	NextMoveUpdateTime = 0.0;
+	PathSteeringYaw.Reset();
+	bSmoothPathTurn = false;
 }
 
 void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)
@@ -133,6 +137,7 @@ void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)
 		PathFollowing = NewObject<UPathFollowingComponent>(this);
 		PathFollowing->RegisterComponentWithWorld(World);
 		PathFollowing->Initialize();
+		PathFollowing->PostProcessMove.BindUObject(this, &AProjectYakuzaPlayerController::SmoothPathSteering);
 	}
 
 	if (!PathFollowing->IsPathFollowingAllowed())
@@ -161,8 +166,41 @@ void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)
 	const FPathFindingResult Result = Navigation->FindPathSync(Query);
 	if (Result.IsSuccessful())
 	{
-		PathFollowing->RequestMove(FAIMoveRequest(Destination), Result.Path);
+		const FAIRequestID RequestId = PathFollowing->RequestMove(FAIMoveRequest(Destination), Result.Path);
+		if (RequestId.IsValid())
+		{
+			// Keep the previous steering angle when a held click replaces an active path.
+			bSmoothPathTurn = Status == EPathFollowingStatus::Moving && PathSteeringYaw.IsSet();
+		}
 	}
+}
+
+void AProjectYakuzaPlayerController::SmoothPathSteering(UPathFollowingComponent* PathFollowing, FVector& MoveInput)
+{
+	const double HorizontalMagnitude = MoveInput.Size2D();
+	if (HorizontalMagnitude <= UE_KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+
+	const double TargetYaw = FMath::RadiansToDegrees(FMath::Atan2(MoveInput.Y, MoveInput.X));
+	const double CurrentYaw = PathSteeringYaw.Get(TargetYaw);
+	const double YawDelta = FMath::FindDeltaAngleDegrees(CurrentYaw, TargetYaw);
+	if (!bSmoothPathTurn || FMath::Abs(YawDelta) <= PathTurnToleranceDegrees)
+	{
+		PathSteeringYaw = TargetYaw;
+		bSmoothPathTurn = false;
+		return;
+	}
+
+	const double DeltaSeconds = PathFollowing->GetWorld()->GetDeltaSeconds();
+	const double TurnAlpha = 1.0 - FMath::Exp(-DeltaSeconds / PathTurnSmoothingSeconds);
+	PathSteeringYaw = FRotator::NormalizeAxis(CurrentYaw + YawDelta * TurnAlpha);
+
+	// Retain the path follower's input strength for acceleration and braking.
+	const FVector Heading = FRotator(0.0, PathSteeringYaw.GetValue(), 0.0).Vector();
+	MoveInput.X = Heading.X * HorizontalMagnitude;
+	MoveInput.Y = Heading.Y * HorizontalMagnitude;
 }
 
 void AProjectYakuzaPlayerController::RemoveMovementInput()
