@@ -45,6 +45,12 @@ protected:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "Damage", meta = (ClampMin = "0.0"))
 	float ProjectileDamage = 20.0f;
+	
+	UPROPERTY(EditDefaultsOnly, Category = "Targeting", meta = (ClampMin = "1.0", Units = "cm"))
+	float TargetSearchRadius = 1500.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Targeting")
+	bool bRequireClearShot = true;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Damage")
 	TSubclassOf<UGameplayEffect> DamageEffectClass;

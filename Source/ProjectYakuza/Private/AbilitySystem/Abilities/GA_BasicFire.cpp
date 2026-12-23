@@ -9,6 +9,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
+#include "Character/EnemyCharacter.h"
+#include "CollisionQueryParams.h"
+#include "CollisionShape.h"
+#include "Engine/OverlapResult.h"
 #include "ProjectYakuza.h"
 
 UGA_BasicFire::UGA_BasicFire()
@@ -199,47 +203,113 @@ bool UGA_BasicFire::FireProjectile()
 bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDirection) const
 {
 	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
+
+    if (!ActorInfo)
+    {
+        return false;
+    }
+
+    AActor* AvatarActor = ActorInfo->AvatarActor.Get();
+    UWorld* World = AttackWorld.Get();
+
+    if (!IsValid(AvatarActor) || !World)
+    {
+        return false;
+    }
+
+    const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
+
+    if (!FMath::IsFinite(TargetSearchRadius)
+        || !FMath::IsFinite(MaxTravelDistance)
+        || !FMath::IsFinite(ProjectileCollisionRadius)
+        || ProjectileCollisionRadius <= 0.0f)
+    {
+        return false;
+    }
+
+    const float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+
+    if (SearchRadius <= 0.0f)
+    {
+        return false;
+    }
+
+    OutPosition = AvatarActor->GetActorLocation();
+    OutDirection = FVector::ZeroVector;
+
+    // Pawn 타입의 충돌 객체만 탐색한다.
+    FCollisionObjectQueryParams ObjectQueryParams;
+    ObjectQueryParams.AddObjectTypesToQuery(ECC_Pawn);
 	
-	if (!ActorInfo)
-	{
-		return false;
-	}
-	
-	AActor* AvatarActor = ActorInfo->AvatarActor.Get();
-	APlayerController* PlayerController = ActorInfo->PlayerController.Get();
-	
-	if (!IsValid(AvatarActor) || !IsValid(PlayerController))
-	{
-		return false;
-	}
-	
-	FVector RayOrigin;
-	FVector RayDirection;
-	
-	if (!PlayerController->DeprojectMousePositionToWorld(RayOrigin, RayDirection))
-	{
-		return false;
-	}
-	
-	if (RayOrigin.ContainsNaN() || RayDirection.ContainsNaN() || FMath::IsNearlyZero(RayDirection.Z))
-	{
-		return false;
-	}
-	
-	OutPosition = AvatarActor->GetActorLocation();
-	
-	const double Distance = (OutPosition.Z - RayOrigin.Z) / RayDirection.Z;
-	
-	if (Distance < 0.0)
-	{
-		return false;
-	}
-	
-	const FVector TargetPosition = RayOrigin + RayDirection * Distance;
-	
-	OutDirection = (TargetPosition - OutPosition).GetSafeNormal2D();
-	
-	return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(BasicFireTargeting), false);
+    QueryParams.AddIgnoredActor(AvatarActor);
+
+    TArray<FOverlapResult> Overlaps;
+    World->OverlapMultiByObjectType(
+        Overlaps,
+        OutPosition,
+        FQuat::Identity,
+        ObjectQueryParams,
+        FCollisionShape::MakeSphere(SearchRadius),
+        QueryParams);
+
+    FCollisionObjectQueryParams ObstacleQueryParams;
+    ObstacleQueryParams.AddObjectTypesToQuery(ECC_WorldStatic);
+
+    AEnemyCharacter* BestTarget = nullptr;
+
+    double BestDistanceSquared = FMath::Square(static_cast<double>(SearchRadius));
+
+    for (const FOverlapResult& Overlap : Overlaps)
+    {
+        AEnemyCharacter* Enemy = Cast<AEnemyCharacter>(Overlap.GetActor());
+
+        if (!IsValid(Enemy) || Enemy == AvatarActor || Enemy->IsDead())
+        {
+            continue;
+        }
+
+        const FVector TargetPosition = Enemy->GetActorLocation();
+
+        const FVector ToTarget = TargetPosition - OutPosition;
+
+        if (ToTarget.ContainsNaN() || ToTarget.IsNearlyZero())
+        {
+            continue;
+        }
+
+        const double DistanceSquared = ToTarget.SizeSquared();
+
+        if (DistanceSquared > BestDistanceSquared || (BestTarget && DistanceSquared >= BestDistanceSquared))
+        {
+            continue;
+        }
+
+        if (bRequireClearShot
+            && World->SweepTestByObjectType(
+                OutPosition,
+                TargetPosition,
+                FQuat::Identity,
+                ObstacleQueryParams,
+                FCollisionShape::MakeSphere(
+                    ProjectileCollisionRadius),
+                QueryParams))
+        {
+            continue;
+        }
+
+        BestTarget = Enemy;
+        BestDistanceSquared = DistanceSquared;
+    }
+
+    if (!IsValid(BestTarget))
+    {
+        return false;
+    }
+
+    OutDirection = (BestTarget->GetActorLocation() - OutPosition).GetSafeNormal();
+
+    return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
 }
 
 float UGA_BasicFire::GetAttackInterval() const
