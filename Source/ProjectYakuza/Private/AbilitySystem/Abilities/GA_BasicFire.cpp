@@ -9,6 +9,9 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
+#include "Character/EnemyCharacter.h"
+#include "Character/ProjectYakuzaCharacter.h"
+#include "Combat/Targeting/TargetingComponent.h"
 #include "ProjectYakuza.h"
 
 UGA_BasicFire::UGA_BasicFire()
@@ -34,9 +37,11 @@ void UGA_BasicFire::ActivateAbility(
 	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
 	AActor* AvatarActor = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr;
 	APlayerController* PlayerController = ActorInfo ? ActorInfo->PlayerController.Get() : nullptr;
+	AProjectYakuzaCharacter* Character = Cast<AProjectYakuzaCharacter>(AvatarActor);
 	UWorld* World = IsValid(AvatarActor) ? AvatarActor->GetWorld() : nullptr;
 	
 	if (!IsValid(ASC)
+		|| !IsValid(Character)
 		|| !IsValid(AvatarActor)
 		|| !IsValid(PlayerController)
 		|| !PlayerController->IsLocalController()
@@ -48,14 +53,33 @@ void UGA_BasicFire::ActivateAbility(
 		return;
 	}
 	
-	if (!ASC->HasAttributeSetForAttribute(UBaseAttributeSet::GetAttackSpeedAttribute()))
+	UTargetingComponent* Targeting = Character->GetTargetingComponent();
+	
+	if (!IsValid(Targeting) || !ASC->HasAttributeSetForAttribute(UBaseAttributeSet::GetAttackSpeedAttribute()))
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
-		
+
 		return;
 	}
 	
-	if (!DamageEffectClass || !FMath::IsFinite(ProjectileDamage) || ProjectileDamage <= 0.0f)
+	const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
+	const float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+	
+	
+	if (!DamageEffectClass
+		|| !FMath::IsFinite(ProjectileDamage)
+		|| ProjectileDamage <= 0.0f
+		|| !FMath::IsFinite(ProjectileSpeed)
+		|| ProjectileSpeed <= 0.0f
+		|| !FMath::IsFinite(ProjectileLifeTime)
+		|| ProjectileLifeTime <= 0.0f
+		|| !FMath::IsFinite(TargetSearchRadius)
+		|| TargetSearchRadius <= 0.0f
+		|| !FMath::IsFinite(MaxTravelDistance)
+		|| !FMath::IsFinite(SearchRadius)
+		|| SearchRadius <= 0.0f
+		|| !FMath::IsFinite(ProjectileCollisionRadius)
+		|| ProjectileCollisionRadius <= 0.0f)
 	{
 		UE_LOG(
 			LogProjectYakuza,
@@ -78,6 +102,18 @@ void UGA_BasicFire::ActivateAbility(
 	{
 		return;
 	}
+	
+	if (!Targeting->StartTargeting(
+		SearchRadius,
+		ProjectileCollisionRadius,
+		bRequireClearShot))
+	{
+		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
+
+		return;
+	}
+	
+	BoundTargeting = Targeting;
 	
 	BoundASC = ASC;
 	AttackWorld = World;
@@ -136,8 +172,7 @@ void UGA_BasicFire::FireAndScheduleNext()
 		return;
 	}
 	
-	const bool bIsStunned = 
-		ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned);
+	const bool bIsStunned =  ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned);
 	
 	if (!bIsStunned)
 	{
@@ -199,46 +234,31 @@ bool UGA_BasicFire::FireProjectile()
 bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDirection) const
 {
 	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
-	
+
 	if (!ActorInfo)
 	{
 		return false;
 	}
-	
+
 	AActor* AvatarActor = ActorInfo->AvatarActor.Get();
-	APlayerController* PlayerController = ActorInfo->PlayerController.Get();
-	
-	if (!IsValid(AvatarActor) || !IsValid(PlayerController))
+
+	UTargetingComponent* Targeting = BoundTargeting.Get();
+
+	if (!IsValid(AvatarActor) || !IsValid(Targeting))
 	{
 		return false;
 	}
-	
-	FVector RayOrigin;
-	FVector RayDirection;
-	
-	if (!PlayerController->DeprojectMousePositionToWorld(RayOrigin, RayDirection))
+
+	AEnemyCharacter* Target = Targeting->GetTargetForShot();
+
+	if (!IsValid(Target))
 	{
 		return false;
 	}
-	
-	if (RayOrigin.ContainsNaN() || RayDirection.ContainsNaN() || FMath::IsNearlyZero(RayDirection.Z))
-	{
-		return false;
-	}
-	
+
 	OutPosition = AvatarActor->GetActorLocation();
-	
-	const double Distance = (OutPosition.Z - RayOrigin.Z) / RayDirection.Z;
-	
-	if (Distance < 0.0)
-	{
-		return false;
-	}
-	
-	const FVector TargetPosition = RayOrigin + RayDirection * Distance;
-	
-	OutDirection = (TargetPosition - OutPosition).GetSafeNormal2D();
-	
+	OutDirection = (Target->GetActorLocation() - OutPosition).GetSafeNormal();
+
 	return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
 }
 
@@ -352,6 +372,13 @@ void UGA_BasicFire::OnAttackSpeedChanged(const FOnAttributeChangeData& ChangeDat
 
 void UGA_BasicFire::StopAttackLoop()
 {
+	if (UTargetingComponent* Targeting = BoundTargeting.Get())
+	{
+		Targeting->StopTargeting();
+	}
+
+	BoundTargeting.Reset();
+	
 	if (UWorld* World = AttackWorld.Get())
 	{
 		World->GetTimerManager().ClearTimer(AttackTimerHandle);

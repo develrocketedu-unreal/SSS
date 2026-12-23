@@ -1,0 +1,51 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "TargetingComponent.generated.h"
+
+class AEnemyCharacter;
+
+UCLASS(ClassGroup=(Combat), meta=(BlueprintSpawnableComponent))
+class PROJECTYAKUZA_API UTargetingComponent : public UActorComponent
+{
+	GENERATED_BODY()
+
+public:
+	UTargetingComponent();
+
+	bool StartTargeting(float InSearchRadius, float InProjectileRadius, bool bInRequireClearShot);
+	void StopTargeting();
+
+	UFUNCTION(BlueprintPure, Category = "Targeting")
+	AEnemyCharacter* GetCurrentTarget() const;
+
+	AEnemyCharacter* GetTargetForShot();
+	
+protected:
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+public:
+	void RefreshTarget();
+
+	bool CanTarget() const;
+	bool IsCandidateValid(const AEnemyCharacter* Enemy) const;
+	bool HasClearShot(const AEnemyCharacter* Enemy) const;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Targeting", meta = (ClampMin = "0.05", Units = "s"))
+	float TargetRefreshInterval = 0.1f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Targeting", meta = (ClampMin = "0.1", ClampMax = "1.0"))
+	float TargetSwitchDistanceRatio = 0.8f;
+
+	TWeakObjectPtr<AEnemyCharacter> CurrentTarget;
+	FTimerHandle TargetRefreshTimerHandle;
+
+	float SearchRadius = 0.0f;
+	float ProjectileRadius = 0.0f;
+
+	bool bRequireClearShot = true;
+	bool bTargetingActive = false;
+};
