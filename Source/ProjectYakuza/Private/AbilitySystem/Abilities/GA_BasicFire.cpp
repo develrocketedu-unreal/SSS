@@ -10,9 +10,8 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayEffect.h"
 #include "Character/EnemyCharacter.h"
-#include "CollisionQueryParams.h"
-#include "CollisionShape.h"
-#include "Engine/OverlapResult.h"
+#include "Character/ProjectYakuzaCharacter.h"
+#include "Combat/Targeting/TargetingComponent.h"
 #include "ProjectYakuza.h"
 
 UGA_BasicFire::UGA_BasicFire()
@@ -38,9 +37,11 @@ void UGA_BasicFire::ActivateAbility(
 	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
 	AActor* AvatarActor = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr;
 	APlayerController* PlayerController = ActorInfo ? ActorInfo->PlayerController.Get() : nullptr;
+	AProjectYakuzaCharacter* Character = Cast<AProjectYakuzaCharacter>(AvatarActor);
 	UWorld* World = IsValid(AvatarActor) ? AvatarActor->GetWorld() : nullptr;
 	
 	if (!IsValid(ASC)
+		|| !IsValid(Character)
 		|| !IsValid(AvatarActor)
 		|| !IsValid(PlayerController)
 		|| !PlayerController->IsLocalController()
@@ -52,14 +53,33 @@ void UGA_BasicFire::ActivateAbility(
 		return;
 	}
 	
-	if (!ASC->HasAttributeSetForAttribute(UBaseAttributeSet::GetAttackSpeedAttribute()))
+	UTargetingComponent* Targeting = Character->GetTargetingComponent();
+	
+	if (!IsValid(Targeting) || !ASC->HasAttributeSetForAttribute(UBaseAttributeSet::GetAttackSpeedAttribute()))
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
-		
+
 		return;
 	}
 	
-	if (!DamageEffectClass || !FMath::IsFinite(ProjectileDamage) || ProjectileDamage <= 0.0f)
+	const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
+	const float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+	
+	
+	if (!DamageEffectClass
+		|| !FMath::IsFinite(ProjectileDamage)
+		|| ProjectileDamage <= 0.0f
+		|| !FMath::IsFinite(ProjectileSpeed)
+		|| ProjectileSpeed <= 0.0f
+		|| !FMath::IsFinite(ProjectileLifeTime)
+		|| ProjectileLifeTime <= 0.0f
+		|| !FMath::IsFinite(TargetSearchRadius)
+		|| TargetSearchRadius <= 0.0f
+		|| !FMath::IsFinite(MaxTravelDistance)
+		|| !FMath::IsFinite(SearchRadius)
+		|| SearchRadius <= 0.0f
+		|| !FMath::IsFinite(ProjectileCollisionRadius)
+		|| ProjectileCollisionRadius <= 0.0f)
 	{
 		UE_LOG(
 			LogProjectYakuza,
@@ -82,6 +102,18 @@ void UGA_BasicFire::ActivateAbility(
 	{
 		return;
 	}
+	
+	if (!Targeting->StartTargeting(
+		SearchRadius,
+		ProjectileCollisionRadius,
+		bRequireClearShot))
+	{
+		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
+
+		return;
+	}
+	
+	BoundTargeting = Targeting;
 	
 	BoundASC = ASC;
 	AttackWorld = World;
@@ -140,8 +172,7 @@ void UGA_BasicFire::FireAndScheduleNext()
 		return;
 	}
 	
-	const bool bIsStunned = 
-		ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned);
+	const bool bIsStunned =  ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned);
 	
 	if (!bIsStunned)
 	{
@@ -204,112 +235,31 @@ bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDire
 {
 	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
 
-    if (!ActorInfo)
-    {
-        return false;
-    }
+	if (!ActorInfo)
+	{
+		return false;
+	}
 
-    AActor* AvatarActor = ActorInfo->AvatarActor.Get();
-    UWorld* World = AttackWorld.Get();
+	AActor* AvatarActor = ActorInfo->AvatarActor.Get();
 
-    if (!IsValid(AvatarActor) || !World)
-    {
-        return false;
-    }
+	UTargetingComponent* Targeting = BoundTargeting.Get();
 
-    const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
+	if (!IsValid(AvatarActor) || !IsValid(Targeting))
+	{
+		return false;
+	}
 
-    if (!FMath::IsFinite(TargetSearchRadius)
-        || !FMath::IsFinite(MaxTravelDistance)
-        || !FMath::IsFinite(ProjectileCollisionRadius)
-        || ProjectileCollisionRadius <= 0.0f)
-    {
-        return false;
-    }
+	AEnemyCharacter* Target = Targeting->GetTargetForShot();
 
-    const float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+	if (!IsValid(Target))
+	{
+		return false;
+	}
 
-    if (SearchRadius <= 0.0f)
-    {
-        return false;
-    }
+	OutPosition = AvatarActor->GetActorLocation();
+	OutDirection = (Target->GetActorLocation() - OutPosition).GetSafeNormal();
 
-    OutPosition = AvatarActor->GetActorLocation();
-    OutDirection = FVector::ZeroVector;
-
-    // Pawn 타입의 충돌 객체만 탐색한다.
-    FCollisionObjectQueryParams ObjectQueryParams;
-    ObjectQueryParams.AddObjectTypesToQuery(ECC_Pawn);
-	
-    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(BasicFireTargeting), false);
-    QueryParams.AddIgnoredActor(AvatarActor);
-
-    TArray<FOverlapResult> Overlaps;
-    World->OverlapMultiByObjectType(
-        Overlaps,
-        OutPosition,
-        FQuat::Identity,
-        ObjectQueryParams,
-        FCollisionShape::MakeSphere(SearchRadius),
-        QueryParams);
-
-    FCollisionObjectQueryParams ObstacleQueryParams;
-    ObstacleQueryParams.AddObjectTypesToQuery(ECC_WorldStatic);
-
-    AEnemyCharacter* BestTarget = nullptr;
-
-    double BestDistanceSquared = FMath::Square(static_cast<double>(SearchRadius));
-
-    for (const FOverlapResult& Overlap : Overlaps)
-    {
-        AEnemyCharacter* Enemy = Cast<AEnemyCharacter>(Overlap.GetActor());
-
-        if (!IsValid(Enemy) || Enemy == AvatarActor || Enemy->IsDead())
-        {
-            continue;
-        }
-
-        const FVector TargetPosition = Enemy->GetActorLocation();
-
-        const FVector ToTarget = TargetPosition - OutPosition;
-
-        if (ToTarget.ContainsNaN() || ToTarget.IsNearlyZero())
-        {
-            continue;
-        }
-
-        const double DistanceSquared = ToTarget.SizeSquared();
-
-        if (DistanceSquared > BestDistanceSquared || (BestTarget && DistanceSquared >= BestDistanceSquared))
-        {
-            continue;
-        }
-
-        if (bRequireClearShot
-            && World->SweepTestByObjectType(
-                OutPosition,
-                TargetPosition,
-                FQuat::Identity,
-                ObstacleQueryParams,
-                FCollisionShape::MakeSphere(
-                    ProjectileCollisionRadius),
-                QueryParams))
-        {
-            continue;
-        }
-
-        BestTarget = Enemy;
-        BestDistanceSquared = DistanceSquared;
-    }
-
-    if (!IsValid(BestTarget))
-    {
-        return false;
-    }
-
-    OutDirection = (BestTarget->GetActorLocation() - OutPosition).GetSafeNormal();
-
-    return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
+	return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
 }
 
 float UGA_BasicFire::GetAttackInterval() const
@@ -422,6 +372,13 @@ void UGA_BasicFire::OnAttackSpeedChanged(const FOnAttributeChangeData& ChangeDat
 
 void UGA_BasicFire::StopAttackLoop()
 {
+	if (UTargetingComponent* Targeting = BoundTargeting.Get())
+	{
+		Targeting->StopTargeting();
+	}
+
+	BoundTargeting.Reset();
+	
 	if (UWorld* World = AttackWorld.Get())
 	{
 		World->GetTimerManager().ClearTimer(AttackTimerHandle);

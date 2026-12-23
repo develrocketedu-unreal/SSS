@@ -9,6 +9,7 @@
 class UAbilitySystemComponent;
 class UWorld;
 class UGameplayEffect;
+class UTargetingComponent;
 
 struct FOnAttributeChangeData;
 
@@ -71,4 +72,6 @@ private:
 	TWeakObjectPtr<UWorld> AttackWorld;
 	
 	float ScheduledInterval = 0.0f;
+	
+	TWeakObjectPtr<UTargetingComponent> BoundTargeting;
 };

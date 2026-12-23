@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Character/ProjectYakuzaCharacter.h"
+#include "Character/EnemyCharacter.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Camera/CameraComponent.h"
 #include "Components/DecalComponent.h"
@@ -13,6 +14,7 @@
 #include "Engine/World.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
+#include "Combat/Targeting/TargetingComponent.h"
 
 AProjectYakuzaCharacter::AProjectYakuzaCharacter()
 {
@@ -44,6 +46,9 @@ AProjectYakuzaCharacter::AProjectYakuzaCharacter()
 
 	TopDownCameraComponent->SetupAttachment(CameraBoom, USpringArmComponent::SocketName);
 	TopDownCameraComponent->bUsePawnControlRotation = false;
+	
+	// Create the targeting component
+	TargetingComponent = CreateDefaultSubobject<UTargetingComponent>(TEXT("TargetingComponent"));
 
 	// Activate ticking in order to update the cursor every frame.
 	PrimaryActorTick.bCanEverTick = true;
@@ -62,7 +67,7 @@ void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
 
-	// stub
+	UpdateCombatRotation(DeltaSeconds);
 }
 
 bool AProjectYakuzaCharacter::StartAutoAttack()
@@ -87,15 +92,15 @@ void AProjectYakuzaCharacter::StopAutoAttack()
 {
 	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
 	
-	if (!IsValid(ASC))
+	if (IsValid(ASC))
 	{
-		return;
+		FGameplayTagContainer AbilityTags;
+		AbilityTags.AddTag(ProjectGameplayTags::Ability_Attack_BasicFire);
+
+		ASC->CancelAbilities(&AbilityTags);
 	}
 
-	FGameplayTagContainer AbilityTags;
-	AbilityTags.AddTag(ProjectGameplayTags::Ability_Attack_BasicFire);
-
-	ASC->CancelAbilities(&AbilityTags);
+	RestoreMovementRotation();
 }
 
 void AProjectYakuzaCharacter::NotifyControllerChanged()
@@ -121,10 +126,141 @@ void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+AActor* AProjectYakuzaCharacter::GetCombatTarget() const
+{
+	return TargetingComponent ? TargetingComponent->GetCurrentTarget() : nullptr;
+}
+
+bool AProjectYakuzaCharacter::IsCombatAiming() const
+{
+	return IsValid(GetCombatTarget());
+}
+
+float AProjectYakuzaCharacter::GetCombatMoveSpeed() const
+{
+	return static_cast<float>(GetVelocity().Size2D());
+}
+
+float AProjectYakuzaCharacter::GetCombatMoveDirection() const
+{
+	const FVector Velocity = GetVelocity();
+
+	if (Velocity.SizeSquared2D() <= FMath::Square(1.0))
+	{
+		return 0.0f;
+	}
+
+	const FRotator FacingRotation(0.0f, GetActorRotation().Yaw, 0.0f);
+	const FVector LocalVelocity = FacingRotation.UnrotateVector(Velocity);
+	
+	const double Direction = FMath::RadiansToDegrees(FMath::Atan2(LocalVelocity.Y, LocalVelocity.X));
+
+	return static_cast<float>(Direction);
+}
+
+float AProjectYakuzaCharacter::GetCombatAimYawOffset() const
+{
+	const AActor* Target = GetCombatTarget();
+
+	if (!IsValid(Target))
+	{
+		return 0.0f;
+	}
+
+	const FVector Direction = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+
+	if (Direction.IsNearlyZero())
+	{
+		return 0.0f;
+	}
+
+	const double ActorYaw = GetActorRotation().Yaw;
+	const double TargetYaw = Direction.Rotation().Yaw;
+
+	return static_cast<float>(FMath::FindDeltaAngleDegrees(ActorYaw, TargetYaw));
+}
+
 void AProjectYakuzaCharacter::TryStartTestAutoAttack()
 {
 	if (bAutoStartAttackForTesting && bAutoAttackReady && GetController() && IsLocallyControlled())
 	{
 		StartAutoAttack();
 	}
+}
+
+void AProjectYakuzaCharacter::UpdateCombatRotation(float DeltaSeconds)
+{
+	AActor* Target = GetCombatTarget();
+
+	if (!IsValid(Target))
+	{
+		RestoreMovementRotation();
+
+		return;
+	}
+
+	const FVector AimDirection = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+
+	if (AimDirection.IsNearlyZero())
+	{
+		return;
+	}
+
+	EnterCombatRotation();
+
+	const FRotator CurrentRotation = GetActorRotation();
+	const FRotator DesiredRotation(0.0f, AimDirection.Rotation().Yaw, 0.0f);
+
+	const FRotator NewRotation =
+		FMath::RInterpConstantTo(
+			CurrentRotation,
+			DesiredRotation,
+			DeltaSeconds,
+			CombatRotationSpeed);
+
+	SetActorRotation(NewRotation);
+}
+
+void AProjectYakuzaCharacter::EnterCombatRotation()
+{
+	if (bCombatRotationActive)
+	{
+		return;
+	}
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+
+	if (!Movement)
+	{
+		return;
+	}
+
+	bSavedOrientRotationToMovement = Movement->bOrientRotationToMovement;
+	bSavedUseControllerDesiredRotation = Movement->bUseControllerDesiredRotation;
+	bSavedUseControllerRotationYaw = bUseControllerRotationYaw;
+
+	Movement->bOrientRotationToMovement = false;
+	Movement->bUseControllerDesiredRotation = false;
+
+	bUseControllerRotationYaw = false;
+	bCombatRotationActive = true;
+}
+
+void AProjectYakuzaCharacter::RestoreMovementRotation()
+{
+	if (!bCombatRotationActive)
+	{
+		return;
+	}
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+
+	if (Movement)
+	{
+		Movement->bOrientRotationToMovement = bSavedOrientRotationToMovement;
+		Movement->bUseControllerDesiredRotation = bSavedUseControllerDesiredRotation;
+	}
+
+	bUseControllerRotationYaw = bSavedUseControllerRotationYaw;
+	bCombatRotationActive = false;
 }

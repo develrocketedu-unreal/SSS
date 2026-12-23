@@ -9,6 +9,7 @@
 
 class UCameraComponent;
 class USpringArmComponent;
+class UTargetingComponent;
 
 /**
  *  A controllable top-down perspective character
@@ -41,8 +42,27 @@ public:
 	void StopAutoAttack();
 
 	virtual void NotifyControllerChanged() override;
-
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	
+	UTargetingComponent* GetTargetingComponent() const
+	{
+		return TargetingComponent.Get();
+	}
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Animation")
+	AActor* GetCombatTarget() const;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Animation")
+	bool IsCombatAiming() const;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Animation")
+	float GetCombatMoveSpeed() const;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Animation")
+	float GetCombatMoveDirection() const;
+
+	UFUNCTION(BlueprintPure, Category = "Combat|Animation")
+	float GetCombatAimYawOffset() const;
 	
 private:
 	/** Top down camera */
@@ -59,5 +79,21 @@ private:
 	bool bAutoAttackReady = false;
 
 	void TryStartTestAutoAttack();
+	
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UTargetingComponent> TargetingComponent;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|Rotation", meta = (ClampMin = "1.0"))
+	float CombatRotationSpeed = 720.0f;
+
+	void UpdateCombatRotation(float DeltaSeconds);
+	void EnterCombatRotation();
+	void RestoreMovementRotation();
+
+	bool bCombatRotationActive = false;
+
+	bool bSavedOrientRotationToMovement = true;
+	bool bSavedUseControllerDesiredRotation = false;
+	bool bSavedUseControllerRotationYaw = false;
 };
 
