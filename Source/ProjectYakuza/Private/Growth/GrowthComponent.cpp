@@ -5,6 +5,8 @@
 
 #include "Growth/GrowthTypes.h"
 #include "Engine/DataTable.h"
+#include "Engine/CurveTable.h"
+#include "Curves/RealCurve.h"
 
 UGrowthComponent::UGrowthComponent()
 {
@@ -150,4 +152,107 @@ bool UGrowthComponent::TryAddXP(int32 Amount)
 	
 	//경험치 지급 및 성장 상태 갱신 완료
 	return true;
+}
+
+bool UGrowthComponent::TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade)
+{
+	//추첨 실패시 출력값을 초기화, 호출자는 반드시 반환값 확인
+	OutGrade = EAugmentGrade::Bronze;
+	
+	//등급별 가중치 테이블이 할당되어 있는지 확인
+	if (!IsValid(AugmentRateTable))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[Growth] AugmentRateTable is not assigned"));
+		
+		return false;
+	}
+	
+	//잘못된 레벨 입력 차단
+	if (InLevel < 1)
+	{
+		UE_LOG(LogTemp, Error, TEXT("[Growth] Invalid roll level: %d"), InLevel);
+		
+		return false;
+	}
+	
+	//증강 등급과 CurveTable 행 이름 연결, Enum의 내부 정수값 혹은 선언 순서에 의존하지 않음
+	struct FGradeEntry
+	{
+		EAugmentGrade Grade;
+		FName RowName;
+		float Weight;
+	};
+	
+	FGradeEntry Entries[] = 
+	{
+		{EAugmentGrade::Bronze, TEXT("Bronze"), 0.0f},
+		{EAugmentGrade::Silver, TEXT("Silver"), 0.0f},
+		{EAugmentGrade::Gold, TEXT("Gold"), 0.0f},
+		{EAugmentGrade::Platinum, TEXT("Platinum"), 0.0f}
+	};
+	
+	float TotalWeight = 0.0f;
+	
+	//현재 레벨에 해당하는 등급별 등장 가중치 조회
+	for (FGradeEntry& Entry : Entries)
+	{
+		const FRealCurve* Curve = AugmentRateTable->FindCurve(Entry.RowName, TEXT("UGrowthComponent::TryRollGrade"),false);
+		
+		//필수 등급 데이터가 누락된 경우 추첨을 중단
+		if (!Curve)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Growth] Missing grade curve : %s"), *Entry.RowName.ToString());
+			
+			return false;
+		}
+		
+		//CurveTable의 보간 기능을 사용하여 해당 레벨의 값을 계산
+		Entry.Weight = Curve->Eval(static_cast<float>(InLevel));
+		
+		//잘못된 가중치가 확률 계산에 사용되는것 방지
+		if (!FMath::IsFinite(Entry.Weight) || Entry.Weight < 0.0f)
+		{
+			UE_LOG(LogTemp, Error, TEXT("[Growth] InValid weight. Grade: %s, Weight: %f"), *Entry.RowName.ToString(),Entry.Weight);
+			
+			return false;
+		}
+		
+		TotalWeight += Entry.Weight;
+	}
+	
+	//모든 등급의 가중치가 0이거나 합계가 유효하지 않은 경우 정상적 추첨 진행 불가
+	if (!FMath::IsFinite(TotalWeight) || TotalWeight <= 0.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid total grade weight"));
+		
+		return false;
+	}
+	
+	//0 이상 전체 가중치 미만 범위에서 난수 생성.
+	const float Roll = AugmentRandom.FRand() * TotalWeight;
+	
+	float AccumulatedWeight = 0.0f;
+	
+	//가중치를 누적하면서 난수가 포함된 구간의 등급을 선택.
+	for (const FGradeEntry& Entry : Entries)
+	{
+		//가중치가 0인 등급은 추첨 대상에서 제외
+		if (Entry.Weight <= 0.0f)
+		{
+			continue;
+		}
+		
+		AccumulatedWeight += Entry.Weight;
+		
+		if (Roll < AccumulatedWeight)
+		{
+			OutGrade = Entry.Grade;
+			return true;
+		}
+	}
+	
+	// 부동소수점 반올림 등으로 구간 선택에 실패한 경우를 기록한다.
+	UE_LOG(LogTemp, Error, TEXT("[Growth] Grade roll failed. Roll: %f, Total: %f"), Roll, TotalWeight);
+
+	return false;
 }

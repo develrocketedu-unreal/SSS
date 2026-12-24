@@ -4,7 +4,11 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Growth/AugmentTypes.h"
 #include "GrowthComponent.generated.h"
+
+class UDataTable;
+class UCurveTable;
 
 // 경험치 획득 후 현재 경험치와 다음 레벨 요구 경험치를 전달한다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnXPChanged, int32, CurrentXP, int32, RequiredXP);
@@ -14,9 +18,6 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLevelUp, int32, OldLevel, int32,
 
 // 사용 가능한 증강 선택권 수가 변경되었음을 알린다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnChoicesChanged, int32, PendingChoices);
-
-
-class UDataTable;
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class PROJECTYAKUZA_API UGrowthComponent : public UActorComponent
@@ -46,6 +47,16 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetPendingChoices() const {return PendingChoices;}
 	
+	/**
+	 * 지정된 레벨의 등급별 가중치를 기반으로 증강 등급을 추첨한다.
+	 *
+	 * @param InLevel 추첨 기준 레벨
+	 * @param OutGrade 추첨에 성공한 증강 등급
+	 * @return 정상적으로 등급을 추첨했으면 true
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
+	bool TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade);
+	
 	UPROPERTY(BlueprintAssignable, Category = "Growth")
 	FOnXPChanged OnXPChanged;
 	
@@ -58,6 +69,10 @@ public:
 private:
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
 	TObjectPtr<UDataTable> LevelTable;
+	
+	//플레이어 레벨에 따른 증강 등급별 가중치, 에디터에서 CT_AugmentRate를 연결.
+	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
+	TObjectPtr<UCurveTable> AugmentRateTable;
 	
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;
@@ -78,4 +93,7 @@ private:
 	
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 PendingChoices = 0;
+	
+	// 증강 추첨 전용 난수 스트림. 전투 및 몬스터 스폰 등의 난수 사용과 분리. 현재는 동일한 테스트 결과를 재현하기 위해 고정 시드를 사용.
+	FRandomStream AugmentRandom{12345};
 };
