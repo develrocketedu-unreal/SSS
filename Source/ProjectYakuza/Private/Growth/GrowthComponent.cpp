@@ -154,7 +154,22 @@ bool UGrowthComponent::TryAddXP(int32 Amount)
 	return true;
 }
 
-bool UGrowthComponent::TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade)
+bool UGrowthComponent::TryRollGrade(int32 InLevel,EAugmentGrade& OutGrade)
+{
+	// 전체 등급의 원본 확률을 검증하기 위한 추첨.
+	// 실제 증강 보유 상태와 등록 여부의 영향을 받지 않는다.
+	static const TSet<EAugmentGrade> AllGrades =
+	{
+		EAugmentGrade::Bronze,
+		EAugmentGrade::Silver,
+		EAugmentGrade::Gold,
+		EAugmentGrade::Platinum
+	};
+
+	return RollGrade(InLevel, AllGrades, OutGrade);
+}
+
+bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& AvailableGrades,  EAugmentGrade& OutGrade)
 {
 	//추첨 실패시 출력값을 초기화, 호출자는 반드시 반환값 확인
 	OutGrade = EAugmentGrade::Bronze;
@@ -196,7 +211,13 @@ bool UGrowthComponent::TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade)
 	//현재 레벨에 해당하는 등급별 등장 가중치 조회
 	for (FGradeEntry& Entry : Entries)
 	{
-		const FRealCurve* Curve = AugmentRateTable->FindCurve(Entry.RowName, TEXT("UGrowthComponent::TryRollGrade"),false);
+		// 실제 추첨 후보가 없는 등급은 가중치 계산에서 제외한다.
+		if (!AvailableGrades.Contains(Entry.Grade))
+		{
+			continue;
+		}
+
+		const FRealCurve* Curve = AugmentRateTable->FindCurve(Entry.RowName,TEXT("UGrowthComponent::RollGrade"),false);
 		
 		//필수 등급 데이터가 누락된 경우 추첨을 중단
 		if (!Curve)
@@ -255,4 +276,172 @@ bool UGrowthComponent::TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade)
 	UE_LOG(LogTemp, Error, TEXT("[Growth] Grade roll failed. Roll: %f, Total: %f"), Roll, TotalWeight);
 
 	return false;
+}
+
+int32 UGrowthComponent::GetAugmentRank(FName AugmentId) const
+{
+	// 보유하지 않은 증강은 0단계로 처리한다.
+	return AugmentRanks.FindRef(AugmentId);
+}
+
+bool UGrowthComponent::CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const
+{
+	// 유효하지 않은 증강 ID는 제외한다.
+	if (AugmentId.IsNone())
+	{
+		return false;
+	}
+
+	// 히든 진화 및 대체 보상은 일반 추첨에서 제외한다.
+	if (Row.Source != EAugmentSource::Normal)
+	{
+		return false;
+	}
+
+	// 등장 가중치가 유효하지 않거나 0 이하인 증강은 제외한다.
+	if (!FMath::IsFinite(Row.Weight) || Row.Weight <= 0.0f)
+	{
+		return false;
+	}
+
+	// 최대 강화 단계에 도달한 증강은 다시 제공하지 않는다.
+	if (GetAugmentRank(AugmentId) >= Row.MaxRank)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
+{
+    // 이전 추첨 결과가 남지 않도록 초기화한다.
+    OutAugments.Reset();
+
+    if (!IsValid(AugmentTable))
+    {
+        UE_LOG(LogTemp, Error,TEXT("[Growth] AugmentTable is not assigned."));
+
+        return false;
+    }
+
+    // 이번 추첨에서만 사용하는 후보 데이터.
+    // 원본 DataTable의 데이터는 변경하지 않는다.
+    struct FCandidate
+    {
+        FName Id;
+        EAugmentGrade Grade;
+        float Weight;
+    };
+
+    TArray<FCandidate> Candidates;
+
+    // 데이터테이블의 행 순서에 따른 난수 결과 차이를 줄인다.
+    TArray<FName> RowNames = AugmentTable->GetRowNames();
+    RowNames.Sort(FNameLexicalLess());
+
+    Candidates.Reserve(RowNames.Num());
+
+    // 1. 현재 획득 가능한 증강만 후보 목록에 추가한다.
+    for (const FName& RowName : RowNames)
+    {
+        const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(RowName,TEXT("UGrowthComponent::TryRollAugments"));
+
+        if (!Row || !CanOfferAugment(RowName, *Row))
+        {
+            continue;
+        }
+
+        Candidates.Add(FCandidate{RowName, Row->Grade, Row->Weight});
+    }
+
+    // 후보가 부족하면 불완전한 결과를 반환하지 않는다.
+    if (Candidates.Num() < OfferCount)
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Not enough candidates: %d / %d"),Candidates.Num(), OfferCount);
+
+        return false;
+    }
+
+    TArray<FName> Selected;
+    Selected.Reserve(OfferCount);
+
+    // 2. 서로 다른 증강을 3개 추첨한다.
+    for (int32 Slot = 0; Slot < OfferCount; ++Slot)
+    {
+        // 이전 선택으로 후보가 소진된 등급을 제외하기 위해
+        // 매 슬롯마다 유효한 등급 목록을 다시 구성한다.
+        TSet<EAugmentGrade> AvailableGrades;
+
+        for (const FCandidate& Candidate : Candidates)
+        {
+            AvailableGrades.Add(Candidate.Grade);
+        }
+
+        // 3. 플레이어 레벨에 따라 증강 등급을 추첨한다.
+        EAugmentGrade RolledGrade;
+
+        if (!RollGrade(Level, AvailableGrades, RolledGrade))
+        {
+            return false;
+        }
+
+        // 4. 당첨된 등급 내부의 가중치 총합을 계산한다.
+        float TotalWeight = 0.0f;
+
+        for (const FCandidate& Candidate : Candidates)
+        {
+            if (Candidate.Grade == RolledGrade)
+            {
+                TotalWeight += Candidate.Weight;
+            }
+        }
+
+        if (!FMath::IsFinite(TotalWeight) || TotalWeight <= 0.0f)
+        {
+            return false;
+        }
+
+        // 5. 증강별 가중치를 이용하여 최종 후보를 결정한다.
+        const float Roll = AugmentRandom.FRand() * TotalWeight;
+
+        float AccumulatedWeight = 0.0f;
+        int32 SelectedIndex = INDEX_NONE;
+
+        for (int32 Index = 0; Index < Candidates.Num(); ++Index)
+        {
+            const FCandidate& Candidate = Candidates[Index];
+
+            if (Candidate.Grade != RolledGrade)
+            {
+                continue;
+            }
+
+            AccumulatedWeight += Candidate.Weight;
+
+            // 부동소수점 경계값에 대비해 마지막 유효 후보를 보존한다.
+            SelectedIndex = Index;
+
+            if (Roll < AccumulatedWeight)
+            {
+                break;
+            }
+        }
+
+        if (SelectedIndex == INDEX_NONE)
+        {
+            return false;
+        }
+
+        // 6. 결정된 증강을 결과에 추가한다.
+        Selected.Add(Candidates[SelectedIndex].Id);
+
+        // 7. 이미 당첨된 증강을 제거하여 중복 추첨을 방지한다.
+        Candidates.RemoveAtSwap(SelectedIndex);
+    }
+
+    // 모든 슬롯의 추첨에 성공한 경우에만 결과를 전달한다.
+    OutAugments = MoveTemp(Selected);
+
+    return true;
 }
