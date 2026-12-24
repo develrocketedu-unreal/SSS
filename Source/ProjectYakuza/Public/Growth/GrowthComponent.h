@@ -58,6 +58,17 @@ private:
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;
 	
+	//지정된 레벨의 요구 경험치 조회, 데이터 누락 또는 잘못된 값은 조회 실패로 처리
+	bool TryGetRequiredXP(int32 InLevel, int32& OutXP) const;
+	
+	// 데이터테이블에서 직접 관리하는 마지막 레벨. 해당 레벨 이후부터 선형 증가 공식을 적용
+	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data", meta = (ClampMin = "1"))
+	int32 TableEndLevel = 20;
+
+	// 데이터테이블 구간 이후 레벨당 추가되는 요구 경험치.
+	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data", meta = (ClampMin = "1"))
+	int32 XPIncrement = 300;
+	
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 XP = 0;
 	
