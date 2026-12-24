@@ -17,7 +17,7 @@ namespace ProjectGameplayTags
 	// Test Data
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Data_Damage);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Data_Heal);
-
+	
 	// Abilities
 	// Test Abilities
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Ability_Test_SelfDamage);
