@@ -132,6 +132,12 @@ void AEnemyCharacter::HandleDeath()
 	GetCharacterMovement()->DisableMovement();
 
 	SetActorEnableCollision(false);
+	
+	//서버 권한에서 사방 보상 이벤트를 한번만 실행
+	if (HasAuthority())
+	{
+		OnDeath();
+	}
 
 	UE_LOG(
 		LogProjectYakuza,
