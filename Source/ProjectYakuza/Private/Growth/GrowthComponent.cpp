@@ -44,17 +44,18 @@ bool UGrowthComponent::TryGetRequiredXP(int32 InLevel, int32& OutXP) const
 	// 테이블 범위 내에서는 현재 레벨을 조회. 범위를 초과하면 마지막 레벨을 공식의 기준으로 사용
 	const int32 LookupLevel = FMath::Min(InLevel, TableEndLevel);
 	
-	const FName RowName(*FString::FromInt(InLevel));
+	// 실제 조회에 사용할 레벨을 행 이름으로 변환한다.
+    const FName RowName(*FString::FromInt(LookupLevel));
 	
 	const FLevelData* Row = LevelTable->FindRow<FLevelData>(RowName,("UGrowthComponent::TryGetRequiredXP"),false);
 	
 	// 행 누락과 유효하지 않은 요구 경험치를 차단한다.
-	if (!Row || Row->RequiredXP <= 0)
-	{
-		UE_LOG(LogTemp, Error,TEXT("[Growth] Invalid level data. Table=%s, Level=%d"),*GetNameSafe(LevelTable),InLevel);
-
-		return false;
-	}
+    if (!Row || Row->RequiredXP <= 0)
+    {
+        UE_LOG(LogTemp, Error, TEXT("[Growth] Invalid level data. Table=%s, Level=%d"), *GetNameSafe(LevelTable), LookupLevel);
+    
+        return false;
+    }
 
 	// 테이블에서 직접 관리하는 레벨 구간.
 	if (InLevel <= TableEndLevel)
@@ -128,14 +129,14 @@ void UGrowthComponent::AddXP(int32 Amount)
 	// 상승한 레벨 수를 계산한다.
 	const int32 GainedLevels = NewLevel - OldLevel;
 
-	// 상승한 레벨 수만큼 증강 선택권을 지급한다.
-	PendingChoices += NewLevel - OldLevel;
+	// 레벨업 1회당 증강 선택권 1개를 지급한다.
+	PendingChoices += GainedLevels;
 
-	// 경험치 UI 갱신을 요청한다.
+	// 최종 경험치 상태를 UI에 전달한다.
 	OnXPChanged.Broadcast(XP, RequiredXP);
 
-	// 다중 레벨업도 이벤트는 한 번만 발생시킨다.
-	if (Level != OldLevel)
+	// 다중 레벨업 시 최종 결과를 한 번만 전달한다.
+	if (GainedLevels > 0)
 	{
 		OnLevelUp.Broadcast(OldLevel, Level);
 		OnChoicesChanged.Broadcast(PendingChoices);
