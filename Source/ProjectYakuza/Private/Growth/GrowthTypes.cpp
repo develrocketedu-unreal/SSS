@@ -13,7 +13,7 @@ EDataValidationResult FLevelData::IsDataValid(FDataValidationContext& Context) c
 		Context.AddError(FText::FromString(TEXT("RequiredXP must be greater than zero.")));
 		return EDataValidationResult::Invalid;
 	}
-	
+
 	return EDataValidationResult::Valid;
 }
 

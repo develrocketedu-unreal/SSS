@@ -27,26 +27,26 @@ class PROJECTYAKUZA_API UGrowthComponent : public UActorComponent
 public:
 	// Sets default values for this component's properties
 	UGrowthComponent();
-	
+
 	UFUNCTION(BlueprintCallable, Category = "Growth")
 	void AddXP(int32 Amount);
-	
+
 	//경험치 획득을 시도하고 실제 지급 성공 여부 반환, 경험치 오브 등 지급 결과가 필요한 시스템에서 사용
 	UFUNCTION(BlueprintCallable, Category = "Growth")
 	bool TryAddXP(int32 Amount);
-	
+
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetRequiredXP() const;
-	
+
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetLevel() const {return Level;}
-	
+
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetXP() const {return XP;}
-	
+
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetPendingChoices() const {return PendingChoices;}
-	
+
 	/**
 	 * 지정된 레벨의 등급별 가중치를 기반으로 증강 등급을 추첨한다.
 	 *
@@ -56,7 +56,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade);
-	
+
 	/**
 	 * 현재 보유한 증강의 강화 단계를 반환한다.
 	 *
@@ -65,7 +65,7 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Growth|Augment")
 	int32 GetAugmentRank(FName AugmentId) const;
-	
+
 	/**
 	 * 현재 레벨과 보유 증강을 기준으로
 	 * 중복되지 않는 증강 후보 3개를 추첨한다.
@@ -75,30 +75,34 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TryRollAugments(TArray<FName>& OutAugments);
-	
+
 	UPROPERTY(BlueprintAssignable, Category = "Growth")
 	FOnXPChanged OnXPChanged;
-	
+
 	UPROPERTY(BlueprintAssignable, Category = "Growth")
 	FOnLevelUp OnLevelUp;
-	
+
 	UPROPERTY(BlueprintAssignable, Category = "Growth")
 	FOnChoicesChanged OnChoicesChanged;
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
-	// 증강 자동화 테스트에서 실제 데이터테이블과
-	// 테스트용 플레이어 상태를 설정할 수 있도록 접근을 허용한다.
+	// 증강 추첨 무결성 테스트.
+	// 실제 데이터테이블 및 플레이어 상태 설정을 허용한다.
 	friend class FAugmentUniqueCandidatesTest;
+
+	// 증강 후보 부족 예외 테스트.
+	// 테스트 전용 데이터테이블 설정을 허용한다.
+	friend class FAugmentInsufficientPoolTest;
 #endif
-	
+
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
 	TObjectPtr<UDataTable> LevelTable;
-	
+
 	//플레이어 레벨에 따른 증강 등급별 가중치, 에디터에서 CT_AugmentRate를 연결.
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
 	TObjectPtr<UCurveTable> AugmentRateTable;
-	
+
 	// 증강의 기본 정보 및 GameplayEffect를 관리하는 데이터테이블.
 	// 에디터에서 DT_Augment를 연결한다.
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -109,13 +113,13 @@ private:
 	// 예: AttackSpeed → 2 (급속 재장전 II)
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
-	
+
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;
-	
+
 	//지정된 레벨의 요구 경험치 조회, 데이터 누락 또는 잘못된 값은 조회 실패로 처리
 	bool TryGetRequiredXP(int32 InLevel, int32& OutXP) const;
-	
+
 	// 데이터테이블에서 직접 관리하는 마지막 레벨. 해당 레벨 이후부터 선형 증가 공식을 적용
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data", meta = (ClampMin = "1"))
 	int32 TableEndLevel = 20;
@@ -123,13 +127,13 @@ private:
 	// 데이터테이블 구간 이후 레벨당 추가되는 요구 경험치.
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data", meta = (ClampMin = "1"))
 	int32 XPIncrement = 300;
-	
+
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 XP = 0;
-	
+
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 PendingChoices = 0;
-	
+
 	/**
 	 * 일반 증강 추첨 후보에 포함할 수 있는지 판정한다.
 	 *
@@ -137,7 +141,7 @@ private:
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
 	bool CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const;
-	
+
 	/**
 	 * 추첨 가능한 등급만 대상으로 가중치 추첨을 수행한다.
 	 *
@@ -149,7 +153,7 @@ private:
 
 	// 레벨업 1회당 제공하는 증강 후보 개수.
 	static constexpr int32 OfferCount = 3;
-	
+
 	// 증강 추첨 전용 난수 스트림. 전투 및 몬스터 스폰 등의 난수 사용과 분리. 현재는 동일한 테스트 결과를 재현하기 위해 고정 시드를 사용.
 	FRandomStream AugmentRandom{12345};
 };
