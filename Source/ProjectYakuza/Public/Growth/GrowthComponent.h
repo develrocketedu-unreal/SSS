@@ -30,6 +30,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Growth")
 	void AddXP(int32 Amount);
 	
+	//경험치 획득을 시도하고 실제 지급 성공 여부 반환, 경험치 오브 등 지급 결과가 필요한 시스템에서 사용
+	UFUNCTION(BlueprintCallable, Category = "Growth")
+	bool TryAddXP(int32 Amount);
+	
 	UFUNCTION(BlueprintPure, Category = "Growth")
 	int32 GetRequiredXP() const;
 	

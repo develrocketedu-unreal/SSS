@@ -47,7 +47,7 @@ bool UGrowthComponent::TryGetRequiredXP(int32 InLevel, int32& OutXP) const
 	// 실제 조회에 사용할 레벨을 행 이름으로 변환한다.
     const FName RowName(*FString::FromInt(LookupLevel));
 	
-	const FLevelData* Row = LevelTable->FindRow<FLevelData>(RowName,("UGrowthComponent::TryGetRequiredXP"),false);
+	const FLevelData* Row = LevelTable->FindRow<FLevelData>(RowName,TEXT("UGrowthComponent::TryGetRequiredXP"),false);
 	
 	// 행 누락과 유효하지 않은 요구 경험치를 차단한다.
     if (!Row || Row->RequiredXP <= 0)
@@ -80,10 +80,16 @@ bool UGrowthComponent::TryGetRequiredXP(int32 InLevel, int32& OutXP) const
 
 void UGrowthComponent::AddXP(int32 Amount)
 {
+	// 기존 블루프린트 호출과의 호환성을 유지한다.
+	TryAddXP(Amount);
+}
+
+bool UGrowthComponent::TryAddXP(int32 Amount)
+{
 	// 0 이하의 경험치 획득 요청은 무시한다..
 	if (Amount <= 0)
 	{
-		return;
+		return false;
 	}
 	
 	const int32 OldLevel = Level;
@@ -101,7 +107,7 @@ void UGrowthComponent::AddXP(int32 Amount)
 		// 데이터 오류가 발생하면 이번 획득 처리를 취소.
 		if (!TryGetRequiredXP(NewLevel, RequiredXP))
 		{
-			return;
+			return false;
 		}
 
 		// 다음 레벨에 필요한 경험치가 부족하면 계산을 종료한다.
@@ -115,7 +121,7 @@ void UGrowthComponent::AddXP(int32 Amount)
 		{
 			UE_LOG(LogTemp, Error, TEXT("[Growth] Level exceeds integer range."));
 
-			return;
+			return false;
 		}
 		
 		RemainingXP -= RequiredXP;
@@ -141,4 +147,14 @@ void UGrowthComponent::AddXP(int32 Amount)
 		OnLevelUp.Broadcast(OldLevel, Level);
 		OnChoicesChanged.Broadcast(PendingChoices);
 	}
+	
+	//다중 레벨업 시 최종 결과를 한 번만 전달한다.
+	if (GainedLevels > 0)
+	{
+		OnLevelUp.Broadcast(OldLevel, Level);
+		OnChoicesChanged.Broadcast(PendingChoices);
+	}
+	
+	//경험치 지급 및 성장 상태 갱신 완료
+	return true;
 }
