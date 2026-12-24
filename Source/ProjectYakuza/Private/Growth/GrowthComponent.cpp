@@ -148,13 +148,6 @@ bool UGrowthComponent::TryAddXP(int32 Amount)
 		OnChoicesChanged.Broadcast(PendingChoices);
 	}
 	
-	//다중 레벨업 시 최종 결과를 한 번만 전달한다.
-	if (GainedLevels > 0)
-	{
-		OnLevelUp.Broadcast(OldLevel, Level);
-		OnChoicesChanged.Broadcast(PendingChoices);
-	}
-	
 	//경험치 지급 및 성장 상태 갱신 완료
 	return true;
 }
