@@ -40,13 +40,13 @@ public:
 	int32 GetRequiredXP() const;
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetLevel() const {return Level;}
+	int32 GetLevel() const { return Level; }
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetXP() const {return XP;}
+	int32 GetXP() const { return XP; }
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetPendingChoices() const {return PendingChoices;}
+	int32 GetPendingChoices() const { return PendingChoices; }
 
 	/**
 	 * 지정된 레벨의 등급별 가중치를 기반으로 증강 등급을 추첨한다.
@@ -57,7 +57,7 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade);
-	
+
 	/**
 	* 현재 선택 가능한 증강 후보를 요청한다.
 	*
@@ -69,7 +69,7 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TryGetOffers(TArray<FName>& OutOffers);
-	
+
 	/**
 	* 지정된 증강을 현재 선택할 수 있는지 검사한다.
 	*
@@ -131,7 +131,7 @@ private:
 	// 증강 후보 부족 예외 테스트.
 	// 테스트 전용 데이터테이블 설정을 허용
 	friend class FAugmentInsufficientPoolTest;
-	
+
 	// 증강 후보 보관 및 재추첨 방지 검증.
 	// 선택권, 후보 목록 및 난수 상태 확인을 허용
 	friend class FAugmentOfferPersistenceTest;
@@ -139,6 +139,13 @@ private:
 	// 증강 선택 유효성 검증.
 	// 보유 강화 단계 및 선택 후보 상태 설정을 허용
 	friend class FAugmentSelectionValidationTest;
+
+	// 일반 증강과 대체 보상의 후보 구성 검증.
+	// 테스트 전용 데이터 및 선택권 설정을 허용한다.
+	friend class FAugmentFallbackOffersTest;
+
+	// 등급 가중치가 0인 경우의 대체 보상 처리 검증.
+	friend class FAugmentZeroWeightFallbackTest;
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -158,7 +165,7 @@ private:
 	// 예: AttackSpeed → 2 (급속 재장전 II)
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
-	
+
 	// 현재 플레이어에게 제시된 증강 후보 목록.
 	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
 	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
@@ -199,7 +206,31 @@ private:
 	 * 일반 추첨 대상 여부, 등장 가중치,
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
-	bool CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const;
+	bool CanOfferAugment(FName AugmentId, const FAugmentRow& Row) const;
+
+	/**
+	* 대체 보상 후보로 사용할 수 있는지 검사한다.
+	*
+	* 일반 증강과 달리 최대 강화 단계에 따른
+	* 획득 제한을 적용하지 않는다.
+	*
+	* @param AugmentId 검사할 증강 ID
+	* @param Row 증강 정의 데이터
+	* @return 대체 보상 후보로 사용 가능하면 true
+	*/
+	bool CanOfferFallback(FName AugmentId, const FAugmentRow& Row) const;
+
+	/**
+	 * 부족한 선택지를 대체 보상으로 보충한다.
+	 *
+	 * 기존 일반 증강 추첨 결과를 유지하고
+	 * 부족한 개수만큼 대체 보상을 중복 없이 추첨한다.
+	 *
+	 * @param InOutOffers 현재까지 추첨된 증강 목록
+	 * @param Fallbacks 사용 가능한 대체 보상 후보 목록
+	 * @return 최종 선택지 구성이 완료되면 true
+	 */
+	bool FillFallbacks(TArray<FName>& InOutOffers, TArray<FName>& Fallbacks);
 
 	/**
 	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
@@ -212,16 +243,35 @@ private:
 	 * @param NewRank 적용할 강화 단계
 	* @return 효과 적용 또는 갱신 성공 여부
 	*/
-	bool ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32 NewRank);
+	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
 
 	/**
-	 * 추첨 가능한 등급만 대상으로 가중치 추첨을 수행한다.
+	 * 내부 등급 추첨 결과.
 	 *
-	 * @param InLevel 등급 확률을 계산할 플레이어 레벨
-	 * @param AvailableGrades 현재 후보가 존재하는 등급 목록
-	 * @param OutGrade 추첨된 등급
+	 * 정상적인 후보 소진과 데이터 오류를 구분하여
+	 * 대체 보상 보충 여부를 결정한다.
 	 */
-	bool RollGrade(int32 InLevel,const TSet<EAugmentGrade>& AvailableGrades,EAugmentGrade& OutGrade);
+	enum class EGradeRollResult : uint8
+	{
+		// 정상적으로 등급 추첨에 성공했다.
+		Success,
+
+		// 현재 남은 등급의 등장 가중치가 모두 0이다.
+		NoWeight,
+
+		// 커브 누락, 잘못된 입력 또는 유효하지 않은 가중치.
+		InvalidData
+	};
+
+	/**
+	 * 현재 추첨 가능한 등급을 대상으로 가중치 추첨을 수행한다.
+	 *
+	 * @param InLevel 현재 플레이어 레벨
+	 * @param AvailableGrades 일반 후보가 존재하는 등급 목록
+	 * @param OutGrade 추첨에 성공한 등급
+	 * @return 등급 추첨 결과
+	 */
+	EGradeRollResult RollGrade(int32 InLevel,const TSet<EAugmentGrade>& AvailableGrades,EAugmentGrade& OutGrade);
 
 	// 레벨업 1회당 제공하는 증강 후보 개수.
 	static constexpr int32 OfferCount = 3;

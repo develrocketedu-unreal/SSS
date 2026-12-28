@@ -5,6 +5,64 @@
 #include "Engine/DataTable.h"
 #include "Engine/CurveTable.h"
 #include "UObject/StrongObjectPtr.h"
+#include "AbilitySystem/AugmentTags.h"
+#include "GameplayEffect.h"
+#include "Curves/RichCurve.h"
+
+// 증강 자동화 테스트에서만 사용하는 임시 데이터 생성 함수.
+// 실제 게임의 데이터테이블 및 에셋은 변경하지 않는다.
+namespace AugmentTest
+{
+    /**
+     * 지정된 등급의 일반 증강 데이터를 생성한다.
+     */
+    static FAugmentRow MakeNormal(EAugmentGrade Grade)
+    {
+        FAugmentRow Row;
+
+        Row.Kind = EAugmentKind::Passive;
+        Row.Source = EAugmentSource::Normal;
+        Row.Grade = Grade;
+        Row.Weight = 100.0f;
+        Row.MaxRank = 5;
+
+        return Row;
+    }
+
+    /**
+     * 후보 보충 검증용 대체 보상 데이터를 생성한다.
+     *
+     * 실제 효과 적용은 이번 테스트의 범위에 포함하지 않는다.
+     * 기본 GameplayEffect의 Instant 정책을 활용한다.
+     */
+    static FAugmentRow MakeFallback()
+    {
+        FAugmentRow Row;
+
+        Row.Kind = EAugmentKind::Reward;
+        Row.Source = EAugmentSource::Fallback;
+        Row.RewardType = ERewardType::Effect;
+        Row.MaxRank = 1;
+
+        // 기존 프로젝트의 네이티브 GameplayTag를 재사용한다.
+        Row.EffectClass = UGameplayEffect::StaticClass();
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+        Row.Magnitude.Value = 1.3f;
+
+        return Row;
+    }
+
+    /**
+     * 테스트 전용 등급 가중치 커브를 생성한다.
+     * 하나의 키를 사용하여 테스트 레벨에서 고정된 값을 제공한다.
+     */
+    static void AddGradeCurve(UCurveTable* Table,FName RowName,float Weight)
+    {
+        FRichCurve& Curve = Table->AddRichCurve(RowName);
+
+        Curve.AddKey(1.0f, Weight);
+    }
+}
 
 // 증강 후보 추첨 무결성 검증 테스트 등록.
 // 에디터 환경에서 프로젝트 자동화 테스트로 실행한다.
@@ -440,6 +498,268 @@ bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
 
     AddInfo(FString::Printf(TEXT("[SelectionValidation] PendingChoices=%d | CurrentOffers=%d | RankA=%d"),
         Growth->GetPendingChoices(),Growth->CurrentOffers.Num(),Growth->GetAugmentRank(IdA)));
+
+    return !HasAnyErrors();
+}
+
+// 일반 증강 후보 수에 따른 대체 보상 보충 검증.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FAugmentFallbackOffersTest,
+    "ProjectYakuza.Growth.Augment.FallbackOffers",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentFallbackOffersTest::RunTest(
+    const FString& Parameters)
+{
+    // 실제 플레이어와 독립적인 테스트 환경을 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(
+        NewObject<UGrowthComponent>());
+
+    TStrongObjectPtr<UDataTable> Table(
+        NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Rates(
+        NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get())
+        || !TestNotNull(TEXT("Table created"), Table.Get())
+        || !TestNotNull(TEXT("Rates created"), Rates.Get()))
+    {
+        return false;
+    }
+
+    // 실제 증강 데이터와 동일한 행 구조를 사용한다.
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 브론즈 등급만 사용하는 독립적인 추첨 환경을 구성한다.
+    AugmentTest::AddGradeCurve(
+        Rates.Get(), TEXT("Bronze"), 100.0f);
+
+    Growth->AugmentTable = Table.Get();
+    Growth->AugmentRateTable = Rates.Get();
+    Growth->Level = 1;
+
+    // 테스트 결과를 재현할 수 있도록 난수 시드를 고정한다.
+    Growth->AugmentRandom.Initialize(12345);
+
+    // 일반 후보 수를 4개부터 0개까지 줄여가며 검증한다.
+    for (int32 NormalCount = 4; NormalCount >= 0; --NormalCount)
+    {
+        // 이전 테스트의 데이터가 다음 테스트에 영향을 주지 않도록 초기화한다.
+        Table->EmptyTable();
+
+        TSet<FName> NormalIds;
+        TSet<FName> FallbackIds;
+
+        // 일반 증강 생성.
+        for (int32 Index = 0; Index < NormalCount; ++Index)
+        {
+            const FName Id(*FString::Printf(TEXT("Normal_%d"), Index));
+
+            Table->AddRow(Id,AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+            NormalIds.Add(Id);
+        }
+
+        // 대체 보상 3개 생성.
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            const FName Id(*FString::Printf(TEXT("Fallback_%d"), Index));
+
+            Table->AddRow(Id,AugmentTest::MakeFallback());
+
+            FallbackIds.Add(Id);
+        }
+
+        // 일반 증강을 우선 사용하고 부족한 수만큼 보충해야 한다.
+        const int32 ExpectedNormal = FMath::Min(NormalCount, 3);
+
+        const int32 ExpectedFallback = 3 - ExpectedNormal;
+
+        int32 Failed = 0;
+
+        // 난수에 따라 결과가 달라져도 구성 규칙이 유지되는지 검사한다.
+        for (int32 Roll = 0; Roll < 1000; ++Roll)
+        {
+            TArray<FName> Offers;
+
+            if (!Growth->TryRollAugments(Offers) || Offers.Num() != 3)
+            {
+                ++Failed;
+                continue;
+            }
+
+            TSet<FName> UniqueIds;
+
+            int32 ActualNormal = 0;
+            int32 ActualFallback = 0;
+
+            // 후보 ID의 중복 여부 및 종류별 개수를 검사한다.
+            for (const FName& Id : Offers)
+            {
+                UniqueIds.Add(Id);
+
+                if (NormalIds.Contains(Id))
+                {
+                    ++ActualNormal;
+                }
+                else if (FallbackIds.Contains(Id))
+                {
+                    ++ActualFallback;
+                }
+            }
+
+            // 미등록 ID가 포함된 경우에도 개수 검증에서 실패한다.
+            if (UniqueIds.Num() != 3 || ActualNormal != ExpectedNormal || ActualFallback != ExpectedFallback)
+            {
+                ++Failed;
+            }
+        }
+
+        TestEqual(FString::Printf(TEXT("Fallback composition with %d normal candidates"),
+                NormalCount),Failed,0);
+
+        AddInfo(FString::Printf(TEXT("[FallbackOffers] Normal=%d | ExpectedNormal=%d | ExpectedFallback=%d | Rolls=1000 | Failed=%d"),
+            NormalCount,ExpectedNormal,ExpectedFallback,Failed));
+    }
+
+    // 일반 후보와 대체 보상을 합쳐도 3개 미만이면 실패해야 한다.
+    Table->EmptyTable();
+
+    Table->AddRow(TEXT("Normal_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    Table->AddRow(TEXT("Fallback_A"),AugmentTest::MakeFallback());
+
+    TArray<FName> Offers;
+
+    // 이전 결과가 남아 있어도 실패 시 초기화되어야 한다.
+    Offers.Add(TEXT("PreviousOffer"));
+
+    AddExpectedMessagePlain(TEXT("[Growth] Not enough candidates: 2 / 3"),ELogVerbosity::Warning,
+        EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Insufficient mixed pool must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Failed roll must clear previous offers"),Offers.Num(),0);
+
+    return !HasAnyErrors();
+}
+
+// 등급별 등장 가중치가 0인 경우의 대체 보상 처리 검증.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentZeroWeightFallbackTest,"ProjectYakuza.Growth.Augment.ZeroWeightFallback",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentZeroWeightFallbackTest::RunTest(const FString& Parameters)
+{
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Rates(NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get())
+        || !TestNotNull(TEXT("Table created"), Table.Get())
+        || !TestNotNull(TEXT("Rates created"), Rates.Get()))
+    {
+        return false;
+    }
+
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 현재 레벨에서 브론즈만 등장할 수 있도록 구성한다.
+    AugmentTest::AddGradeCurve(Rates.Get(), TEXT("Bronze"), 100.0f);
+
+    AugmentTest::AddGradeCurve(Rates.Get(), TEXT("Gold"), 0.0f);
+
+    Growth->AugmentTable = Table.Get();
+    Growth->AugmentRateTable = Rates.Get();
+    Growth->Level = 1;
+    Growth->AugmentRandom.Initialize(12345);
+
+    // 일반 증강 3개 구성.
+    Table->AddRow(TEXT("Bronze_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    Table->AddRow(TEXT("Gold_A"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    Table->AddRow(TEXT("Gold_B"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    // 대체 보상 3개 구성.
+    Table->AddRow(TEXT("Fallback_A"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_B"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_C"),AugmentTest::MakeFallback());
+
+    TArray<FName> Offers;
+
+    // Case 1. 일반 후보 중 브론즈만 등장 가능하다.
+    // 브론즈 1개와 대체 보상 2개가 선정되어야 한다.
+    TestTrue(TEXT("Mixed weight roll succeeds"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Three offers"), Offers.Num(), 3);
+
+    TestTrue(TEXT("Bronze must be selected"),Offers.Contains(FName(TEXT("Bronze_A"))));
+
+    TestFalse(TEXT("Gold A must not appear"),Offers.Contains(FName(TEXT("Gold_A"))));
+
+    TestFalse(TEXT("Gold B must not appear"),Offers.Contains(FName(TEXT("Gold_B"))));
+
+    AddInfo(FString::Printf(TEXT("[ZeroWeightFallback] Mixed | Offers=%d"),Offers.Num()));
+
+    // Case 2. 모든 일반 후보의 등장 확률이 0이다.
+    // 대체 보상만으로 선택지 3개를 구성해야 한다.
+    Table->RemoveRow(TEXT("Bronze_A"));
+
+    Table->AddRow(TEXT("Gold_C"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    TestTrue(TEXT("Fallback only roll succeeds"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Three fallback offers"),Offers.Num(),3);
+
+    TestTrue(TEXT("Fallback A selected"),Offers.Contains(FName(TEXT("Fallback_A"))));
+
+    TestTrue(TEXT("Fallback B selected"),Offers.Contains(FName(TEXT("Fallback_B"))));
+
+    TestTrue(TEXT("Fallback C selected"),Offers.Contains(FName(TEXT("Fallback_C"))));
+
+    AddInfo(FString::Printf(TEXT("[ZeroWeightFallback] AllZero | Offers=%d"),Offers.Num()));
+
+    // Case 3. 정상적으로 추첨 가능한 후보가 부족하다.
+    // 일반 후보가 존재하더라도 0 가중치 후보는 선택할 수 없다.
+    Table->RemoveRow(TEXT("Fallback_B"));
+    Table->RemoveRow(TEXT("Fallback_C"));
+    Table->RemoveRow(TEXT("Gold_C"));
+
+    Table->AddRow(TEXT("Bronze_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    AddExpectedMessagePlain(TEXT("[Growth] Failed to fill fallback offers."),ELogVerbosity::Warning,
+        EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Insufficient eligible candidates must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Failed roll clears output"),Offers.Num(),0);
+
+    // Case 4. 필수 커브가 누락된 데이터 오류 검증.
+    // 대체 보상이 충분해도 잘못된 커브를 무시하면 안 된다.
+    Table->AddRow(TEXT("Fallback_B"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_C"),AugmentTest::MakeFallback());
+
+    // Gold 커브가 존재하지 않는 별도의 테스트 테이블을 생성한다.
+    TStrongObjectPtr<UCurveTable> InvalidRates(NewObject<UCurveTable>());
+
+    AugmentTest::AddGradeCurve(InvalidRates.Get(), TEXT("Bronze"), 100.0f);
+
+    Growth->AugmentRateTable = InvalidRates.Get();
+
+    AddExpectedMessagePlain(TEXT("[Growth] Missing grade curve"),ELogVerbosity::Error,EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Missing grade curve must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Invalid curve clears output"),Offers.Num(),0);
 
     return !HasAnyErrors();
 }

@@ -171,10 +171,12 @@ bool UGrowthComponent::TryRollGrade(int32 InLevel,EAugmentGrade& OutGrade)
 		EAugmentGrade::Platinum
 	};
 
-	return RollGrade(InLevel, AllGrades, OutGrade);
+	// 외부에는 기존 bool 반환 인터페이스를 유지한다.
+	// 정상적인 등급 추첨에 성공한 경우에만 true를 반환한다.
+	return RollGrade(InLevel, AllGrades, OutGrade) == EGradeRollResult::Success;
 }
 
-bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& AvailableGrades,  EAugmentGrade& OutGrade)
+UGrowthComponent::EGradeRollResult UGrowthComponent::RollGrade(int32 InLevel,const TSet<EAugmentGrade>& AvailableGrades,EAugmentGrade& OutGrade)
 {
 	//추첨 실패시 출력값을 초기화, 호출자는 반드시 반환값 확인
 	OutGrade = EAugmentGrade::Bronze;
@@ -184,7 +186,7 @@ bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& Avail
 	{
 		UE_LOG(LogTemp, Error, TEXT("[Growth] AugmentRateTable is not assigned"));
 
-		return false;
+		return EGradeRollResult::InvalidData;
 	}
 
 	//잘못된 레벨 입력 차단
@@ -192,7 +194,7 @@ bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& Avail
 	{
 		UE_LOG(LogTemp, Error, TEXT("[Growth] Invalid roll level: %d"), InLevel);
 
-		return false;
+		return EGradeRollResult::InvalidData;
 	}
 
 	//증강 등급과 CurveTable 행 이름 연결, Enum의 내부 정수값 혹은 선언 순서에 의존하지 않음
@@ -229,7 +231,7 @@ bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& Avail
 		{
 			UE_LOG(LogTemp, Error, TEXT("[Growth] Missing grade curve : %s"), *Entry.RowName.ToString());
 
-			return false;
+			return EGradeRollResult::InvalidData;
 		}
 
 		//CurveTable의 보간 기능을 사용하여 해당 레벨의 값을 계산
@@ -240,18 +242,27 @@ bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& Avail
 		{
 			UE_LOG(LogTemp, Error, TEXT("[Growth] InValid weight. Grade: %s, Weight: %f"), *Entry.RowName.ToString(),Entry.Weight);
 
-			return false;
+			return EGradeRollResult::InvalidData;
 		}
 
 		TotalWeight += Entry.Weight;
 	}
 
-	//모든 등급의 가중치가 0이거나 합계가 유효하지 않은 경우 정상적 추첨 진행 불가
-	if (!FMath::IsFinite(TotalWeight) || TotalWeight <= 0.0f)
+	// 음수 또는 유한하지 않은 가중치 합계는
+	// 정상적인 밸런스 데이터로 사용할 수 없다.
+	if (!FMath::IsFinite(TotalWeight) || TotalWeight < 0.0f)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid total grade weight"));
+		UE_LOG(LogTemp, Error,TEXT("[Growth] Invalid total grade weight: %f"),TotalWeight);
 
-		return false;
+		return EGradeRollResult::InvalidData;
+	}
+
+	// 현재 레벨에서 남은 모든 등급의 등장 확률이 0인 경우.
+	// 정상적인 후보 소진으로 처리하고 대체 보상으로 보충한다.
+	// 불필요한 난수 소비를 방지하기 위해 추첨 전에 반환한다.
+	if (TotalWeight == 0.0f)
+	{
+		return EGradeRollResult::NoWeight;
 	}
 
 	//0 이상 전체 가중치 미만 범위에서 난수 생성.
@@ -273,14 +284,14 @@ bool UGrowthComponent::RollGrade(int32 InLevel, const TSet<EAugmentGrade>& Avail
 		if (Roll < AccumulatedWeight)
 		{
 			OutGrade = Entry.Grade;
-			return true;
+			return EGradeRollResult::Success;
 		}
 	}
 
 	// 부동소수점 반올림 등으로 구간 선택에 실패한 경우를 기록한다.
 	UE_LOG(LogTemp, Error, TEXT("[Growth] Grade roll failed. Roll: %f, Total: %f"), Roll, TotalWeight);
 
-	return false;
+	return EGradeRollResult::InvalidData;
 }
 
 int32 UGrowthComponent::GetAugmentRank(FName AugmentId) const
@@ -318,6 +329,88 @@ bool UGrowthComponent::CanOfferAugment(FName AugmentId,const FAugmentRow& Row) c
 	return true;
 }
 
+bool UGrowthComponent::CanOfferFallback(FName AugmentId,const FAugmentRow& Row) const
+{
+	// 유효한 대체 보상 데이터만 허용한다.
+	if (AugmentId.IsNone() || Row.Source != EAugmentSource::Fallback || Row.Kind != EAugmentKind::Reward)
+	{
+		return false;
+	}
+
+	// 일회성 보상은 강화 단계 및 GameplayAbility를 사용하지 않는다.
+	if (Row.MaxRank != 1 || Row.AbilityClass)
+	{
+		return false;
+	}
+
+	// 보상 지급 방식에 따라 후보 등록 가능 여부를 검사한다.
+	switch (Row.RewardType)
+	{
+	case ERewardType::Effect:
+		{
+			// GE 기반 보상에는 효과 클래스와 수치 전달 태그가 필요하다.
+			if (!Row.EffectClass || !Row.MagnitudeTag.IsValid())
+			{
+				return false;
+			}
+
+			// 실제 GE를 생성하지 않고 기본 지속시간 정책을 확인한다.
+			const UGameplayEffect* EffectCDO = Row.EffectClass.GetDefaultObject();
+
+			// 즉시 적용 및 기간제 효과만 대체 보상으로 허용한다.
+			return IsValid(EffectCDO) && EffectCDO->DurationPolicy != EGameplayEffectDurationType::Infinite;
+		}
+
+	case ERewardType::Currency:
+		{
+			// TODO: 재화 정산 시스템 연동 후 지급 가능 여부를 검사한다.
+			// 현재는 지급 경로가 없으므로 후보에서 제외한다.
+			return false;
+		}
+
+	default:
+		return false;
+	}
+}
+
+bool UGrowthComponent::FillFallbacks(TArray<FName>& InOutOffers,TArray<FName>& Fallbacks)
+{
+	// 일반 증강만으로 선택지가 구성되었다면
+	// 추가적인 난수 소비 없이 기존 결과를 유지한다.
+	if (InOutOffers.Num() == OfferCount)
+	{
+		return true;
+	}
+
+	// 현재 부족한 선택지 개수를 계산한다.
+	const int32 MissingCount =
+		OfferCount - InOutOffers.Num();
+
+	// 유효하지 않은 입력 또는 대체 보상 부족 시
+	// 일부 보상만 추가되는 것을 방지한다.
+	if (MissingCount < 0 || Fallbacks.Num() < MissingCount)
+	{
+		return false;
+	}
+
+	// 부족한 개수만큼 대체 보상을 비복원 추출한다.
+	for (int32 Index = 0; Index < MissingCount; ++Index)
+	{
+		// 기존 난수 스트림을 재사용하여
+		// 동일한 시드에서 추첨 결과를 재현할 수 있도록 한다.
+		const int32 SelectedIndex = AugmentRandom.RandRange(0, Fallbacks.Num() - 1);
+
+		// 선택된 대체 보상을 최종 후보 목록에 추가한다.
+		InOutOffers.Add(Fallbacks[SelectedIndex]);
+
+		// 선택된 후보를 제거하여 같은 선택창에서의 중복을 방지한다.
+		// 후보 순서를 유지할 필요가 없으므로 RemoveAtSwap을 사용한다.
+		Fallbacks.RemoveAtSwap(SelectedIndex);
+	}
+
+	return InOutOffers.Num() == OfferCount;
+}
+
 bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
 {
     // 이전 추첨 결과가 남지 않도록 초기화한다.
@@ -341,6 +434,10 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
 
     TArray<FCandidate> Candidates;
 
+	// 일반 증강이 부족할 경우에만 사용할 대체 보상 목록.
+	// 등급 및 가중치 추첨을 사용하지 않으므로 ID만 보관한다.
+	TArray<FName> Fallbacks;
+
     // 데이터테이블의 행 순서에 따른 난수 결과 차이를 줄인다.
     TArray<FName> RowNames = AugmentTable->GetRowNames();
     RowNames.Sort(FNameLexicalLess());
@@ -352,27 +449,55 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
     {
         const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(RowName,TEXT("UGrowthComponent::TryRollAugments"));
 
-        if (!Row || !CanOfferAugment(RowName, *Row))
-        {
-            continue;
-        }
+		// 유효하지 않은 데이터테이블 행은 제외한다.
+		if (!Row)
+		{
+			continue;
+		}
 
-        Candidates.Add(FCandidate{RowName, Row->Grade, Row->Weight});
+		// 대체 보상은 일반 증강의 등급 및 가중치 계산에서 제외한다.
+		if (Row->Source == EAugmentSource::Fallback)
+		{
+			// 지급 방식에 필요한 조건을 만족한 보상만 별도로 수집한다.
+			if (CanOfferFallback(RowName, *Row))
+			{
+				Fallbacks.Add(RowName);
+			}
+
+			continue;
+		}
+
+		// 기존 일반 증강의 획득 조건을 검사한다.
+		// 진화 전용 증강 및 최대 강화 단계에 도달한 증강은 제외된다.
+		if (!CanOfferAugment(RowName, *Row))
+		{
+			continue;
+		}
+
+		// 일반 증강의 등급과 가중치를 유지한다.
+		Candidates.Add(FCandidate{RowName,Row->Grade,Row->Weight});
     }
 
-    // 후보가 부족하면 불완전한 결과를 반환하지 않는다.
-    if (Candidates.Num() < OfferCount)
-    {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] Not enough candidates: %d / %d"),Candidates.Num(), OfferCount);
+	// 일반 증강과 대체 보상을 합쳐도
+	// 선택지 3개를 만들 수 없는 경우에만 실패한다.
+	const int32 TotalCandidates = Candidates.Num() + Fallbacks.Num();
 
-        return false;
-    }
+	if (TotalCandidates < OfferCount)
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Not enough candidates: %d / %d"),TotalCandidates, OfferCount);
+
+		return false;
+	}
 
     TArray<FName> Selected;
     Selected.Reserve(OfferCount);
 
-    // 2. 서로 다른 증강을 3개 추첨한다.
-    for (int32 Slot = 0; Slot < OfferCount; ++Slot)
+	// 일반 증강을 우선 추첨한다.
+	// 일반 후보가 부족하면 실제 후보 수만큼만 추첨한다.
+	const int32 NormalCount = FMath::Min(Candidates.Num(), OfferCount);
+
+	// 2. 기존 등급 및 가중치 기반 일반 증강 추첨.
+	for (int32 Slot = 0; Slot < NormalCount; ++Slot)
     {
         // 이전 선택으로 후보가 소진된 등급을 제외하기 위해
         // 매 슬롯마다 유효한 등급 목록을 다시 구성한다.
@@ -384,12 +509,24 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
         }
 
         // 3. 플레이어 레벨에 따라 증강 등급을 추첨한다.
-        EAugmentGrade RolledGrade;
+		// 현재 남은 일반 증강의 등급을 대상으로 추첨한다.
+		EAugmentGrade RolledGrade;
 
-        if (!RollGrade(Level, AvailableGrades, RolledGrade))
-        {
-            return false;
-        }
+		const EGradeRollResult GradeResult = RollGrade(Level, AvailableGrades, RolledGrade);
+
+		// 잘못된 밸런스 데이터는 대체 보상으로 숨기지 않는다.
+		// 전체 추첨을 실패 처리하여 데이터 오류를 확인할 수 있도록 한다.
+		if (GradeResult == EGradeRollResult::InvalidData)
+		{
+			return false;
+		}
+
+		// 현재 레벨에서 더 이상 추첨 가능한 일반 증강이 없다.
+		// 기존에 선택한 후보를 유지하고 남은 슬롯은 대체 보상으로 채운다.
+		if (GradeResult == EGradeRollResult::NoWeight)
+		{
+			break;
+		}
 
         // 4. 당첨된 등급 내부의 가중치 총합을 계산한다.
         float TotalWeight = 0.0f;
@@ -444,6 +581,15 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
         // 7. 이미 당첨된 증강을 제거하여 중복 추첨을 방지
         Candidates.RemoveAtSwap(SelectedIndex);
     }
+
+	// 3. 일반 증강으로 채우지 못한 선택지를
+	// 대체 보상을 통해 보충한다.
+	if (!FillFallbacks(Selected, Fallbacks))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to fill fallback offers."));
+
+		return false;
+	}
 
     // 모든 슬롯의 추첨에 성공한 경우에만 결과를 전달
     OutAugments = MoveTemp(Selected);
@@ -534,7 +680,14 @@ bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
 		return false;
 	}
 
-	// 추첨 이후 상태가 변경되었을 가능성을 고려하여 기존 획득 가능 조건을 다시 검사한
+	// 대체 보상은 일반 증강의 최대 강화 단계 제한을 적용하지 않는다.
+	// 현재 제시된 후보에 포함되어 있는지는 앞에서 이미 검사한다.
+	if (Row->Source == EAugmentSource::Fallback)
+	{
+		return CanOfferFallback(AugmentId, *Row);
+	}
+
+	// 일반 증강은 기존 획득 조건을 다시 확인한다.
 	return CanOfferAugment(AugmentId, *Row);
 }
 
