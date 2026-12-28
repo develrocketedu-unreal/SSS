@@ -57,6 +57,14 @@ bool AEnemyCharacter::IsDead() const
 		|| (ASC && ASC->GetNumericAttribute(UBaseAttributeSet::GetHealthAttribute()) <= 0.0f);
 }
 
+bool AEnemyCharacter::CanApplySpawnScaling(const FEnemyStatScaling& Scaling) const
+{
+	const UBaseAttributeSet* Attributes = GetBaseAttributeSet();
+	return IsValid(Attributes) && Scaling.IsValid()
+		&& FMath::IsFinite(Attributes->GetMaxHealth() * Scaling.HealthMultiplier)
+		&& BaseAttackPower >= 0.f && FMath::IsFinite(BaseAttackPower * Scaling.AttackPowerMultiplier);
+}
+
 void AEnemyCharacter::BeginPlay()
 {
 	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
@@ -64,6 +72,17 @@ void AEnemyCharacter::BeginPlay()
 	if (IsValid(ASC))
 	{
 		ASC->InitAbilityActorInfo(this, this);
+		if (HasAuthority() && CanApplySpawnScaling(SpawnScaling))
+		{
+			// 시작 능력과 BP BeginPlay가 실행되기 전에 최대 체력부터 확정한다.
+			if (SpawnScaling.HealthMultiplier != 1.f)
+			{
+				const float NewMaxHealth = FMath::Max(1.f, GetBaseAttributeSet()->GetMaxHealth() * SpawnScaling.HealthMultiplier);
+				ASC->SetNumericAttributeBase(UBaseAttributeSet::GetMaxHealthAttribute(), NewMaxHealth);
+				ASC->SetNumericAttributeBase(UBaseAttributeSet::GetHealthAttribute(), GetBaseAttributeSet()->GetMaxHealth());
+			}
+			ASC->SetNumericAttributeBase(UBaseAttributeSet::GetAttackPowerAttribute(), BaseAttackPower * SpawnScaling.AttackPowerMultiplier);
+		}
 	}
 	
 	Super::BeginPlay();
