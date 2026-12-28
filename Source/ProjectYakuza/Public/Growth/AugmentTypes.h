@@ -13,15 +13,23 @@ class UGameplayEffect;
 class UTexture2D;
 
 /**
- * 증강 사용 방식
- * 액티브는 QWER 슬롯에 장착하여 직접 사용
- * 패시브는 별도 스킬슬롯 사용안함
+ * 증강의 사용 방식.
+ *
+ * Passive : 획득 후 지속적으로 적용되는 효과.
+ * Active  : QWER 슬롯에 장착하여 직접 사용하는 스킬.
+ * Reward  : 선택 즉시 지급되며 강화 단계가 없는 보상.
  */
 UENUM(BlueprintType)
 enum class EAugmentKind : uint8
 {
+	// 획득 후 지속적으로 적용되는 패시브 증강.
 	Passive UMETA(DisplayName = "패시브"),
-	Active UMETA(DisplayName = "액티브")
+
+	// QWER 슬롯에 장착하여 사용하는 액티브 스킬.
+	Active UMETA(DisplayName = "액티브"),
+
+	// 반복 획득이 가능한 즉시 보상 또는 일시적인 효과.
+	Reward UMETA(DisplayName = "보상")
 };
 
 /**
@@ -54,6 +62,25 @@ enum class EAugmentSource : uint8
 
 	// 일반 후보가 부족할 때 선택지를 보충한다.
 	Fallback UMETA(DisplayName = "예비 후보")
+};
+
+/**
+ * 일회성 보상의 지급 방식.
+ *
+ * GAS를 통해 적용하는 게임플레이 효과와
+ * 게임 진행 시스템에서 처리하는 재화 지급을 구분한다.
+ */
+UENUM(BlueprintType)
+enum class ERewardType : uint8
+{
+	// 일반 패시브 및 액티브 증강은 사용하지 않는다.
+	None UMETA(DisplayName = "없음"),
+
+	// 즉시 회복 또는 일정 시간 유지되는 GameplayEffect.
+	Effect UMETA(DisplayName = "게임플레이 효과"),
+
+	// 게임 종료 시 정산할 재화 획득.
+	Currency UMETA(DisplayName = "재화")
 };
 
 /**
@@ -100,6 +127,11 @@ public:
     // 증강의 최초 획득 경로.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment")
     EAugmentSource Source = EAugmentSource::Normal;
+
+	// 일회성 보상의 지급 방식.
+	// 일반 패시브 및 액티브 증강에서는 None을 사용한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment",meta = (EditCondition = "Kind == EAugmentKind::Reward",EditConditionHides))
+	ERewardType RewardType = ERewardType::None;
 
     // 동일 등급 내에서 사용하는 상대적 등장 가중치.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment", meta = (ClampMin = "0.0"))

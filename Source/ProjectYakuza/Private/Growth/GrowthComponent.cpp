@@ -557,7 +557,7 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 
 		return false;
 	}
-	
+
 	// 현재 증강 시스템은 지속형 패시브 효과를 관리
 	const UGameplayEffect* EffectCDO = Row.EffectClass.GetDefaultObject();
 
@@ -582,7 +582,7 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 
 		return false;
 	}
-	
+
 	// 이미 획득한 증강이라면 기존 GameplayEffect를 조회한다.
 	if (const FActiveGameplayEffectHandle* ExistingHandle = ActiveEffects.Find(AugmentId))
 	{
@@ -628,7 +628,7 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 		// 외부 요인으로 제거된 효과의 오래된 핸들을 정리
 		ActiveEffects.Remove(AugmentId);
 	}
-	
+
 	// 최초 획득 또는 기존 효과 소실 시 새로운 효과를 생성
 	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
 

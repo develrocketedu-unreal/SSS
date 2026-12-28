@@ -93,7 +93,7 @@ public:
 	*/
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TrySelectAugment(FName AugmentId);
-	
+
 	/**
 	 * 현재 보유한 증강의 강화 단계를 반환한다.
 	 *
@@ -163,7 +163,7 @@ private:
 	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
 	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
 	TArray<FName> CurrentOffers;
-	
+
 	// 현재 적용 중인 패시브 증강의 GameplayEffect 핸들.
 	// Key는 DT_Augment의 RowName.
 	// 동일 증강 재획득 시 기존 효과의 수치를 갱신하는 데 사용
@@ -200,7 +200,7 @@ private:
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
 	bool CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const;
-	
+
 	/**
 	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
 	*
