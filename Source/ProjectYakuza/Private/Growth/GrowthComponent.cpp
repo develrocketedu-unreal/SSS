@@ -9,6 +9,8 @@
 #include "Curves/RealCurve.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/AugmentTags.h"
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "GameplayEffect.h"
 #include "GameFramework/Actor.h"
 #include "Templates/UnrealTemplate.h"
@@ -821,6 +823,128 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 	return true;
 }
 
+bool UGrowthComponent::ApplyReward(FName AugmentId, const FAugmentRow& Row)
+{
+    // 대체 보상 후보의 기본 조건과 지급 방식을 검사한다.
+    if (!CanOfferFallback(AugmentId, Row) || Row.RewardType != ERewardType::Effect)
+    {
+        return false;
+    }
+
+    // 캐릭터가 보유한 기존 AbilitySystemComponent를 사용한다.
+    UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+    if (!IsValid(ASC))
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] AbilitySystemComponent not found."));
+
+        return false;
+    }
+
+    // 대체 보상은 강화 단계가 없으므로 항상 1단계 수치를 조회한다.
+    float Magnitude = 0.0f;
+    const FRealCurve* EvaluatedCurve = nullptr;
+
+    const bool bEvaluated = Row.Magnitude.EvaluateCurveAtLevel(Magnitude,EvaluatedCurve,1.0f,
+        TEXT("UGrowthComponent::ApplyReward"));
+
+    // 커브 조회 실패 및 잘못된 보상 수치 적용을 방지한다.
+    if (!bEvaluated || !FMath::IsFinite(Magnitude) || Magnitude <= 0.0f)
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid reward magnitude: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 현재 대체 보상은 단일 Modifier를 사용하는 GE로 구성한다.
+    const UGameplayEffect* EffectCDO = Row.EffectClass.GetDefaultObject();
+
+    if (!IsValid(EffectCDO) || EffectCDO->Modifiers.Num() != 1)
+    {
+        return false;
+    }
+
+    const FGameplayModifierInfo& Modifier = EffectCDO->Modifiers[0];
+
+    // 데이터테이블과 GE에 지정된 SetByCaller 태그가 일치해야 한다.
+    if (Modifier.ModifierMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller ||
+        Modifier.ModifierMagnitude.GetSetByCallerFloat().DataTag != Row.MagnitudeTag)
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Reward magnitude tag mismatch: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 긴급 수복은 최대 체력에 비례하여 최종 회복량을 계산한다.
+    if (Row.MagnitudeTag == AugmentTags::HealAmount)
+    {
+        // 잘못된 GE 설정으로 다른 속성이 변경되는 것을 방지한다.
+        if (EffectCDO->DurationPolicy != EGameplayEffectDurationType::Instant || Modifier.Attribute != UBaseAttributeSet::GetHealthAttribute()
+            || Modifier.ModifierOp != EGameplayModOp::AddBase || Magnitude > 1.0f)
+        {
+            return false;
+        }
+
+        const float MaxHealth = ASC->GetNumericAttribute(UBaseAttributeSet::GetMaxHealthAttribute());
+
+        if (!FMath::IsFinite(MaxHealth) || MaxHealth <= 0.0f)
+        {
+            return false;
+        }
+
+        // 예: 최대 체력 200 × 회복 비율 0.3 = 즉시 회복 60
+        Magnitude *= MaxHealth;
+    }
+    // 전투 자극제는 커브에 입력된 공격속도 배율을 그대로 전달한다.
+    else if (Row.MagnitudeTag == AugmentTags::AttackSpeedMultiplier)
+    {
+        if (EffectCDO->DurationPolicy != EGameplayEffectDurationType::HasDuration || Modifier.Attribute != UBaseAttributeSet::GetAttackSpeedAttribute()
+            || Modifier.ModifierOp != EGameplayModOp::MultiplyCompound || Magnitude <= 1.0f)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        // 아직 지급 방식을 구현하지 않은 보상은 적용하지 않는다.
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Unsupported reward tag: %s"),*Row.MagnitudeTag.ToString());
+
+        return false;
+    }
+
+    // 보상의 출처를 성장 컴포넌트로 기록한다.
+    FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
+    Context.AddSourceObject(this);
+
+    // 보상 수치는 외부 커브에서 계산하므로 GE 레벨은 1로 유지한다.
+    FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(Row.EffectClass, 1.0f, Context);
+
+    if (!Spec.IsValid())
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to create reward spec: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 계산된 최종 보상 수치를 GameplayEffect에 전달한다.
+    Spec.Data->SetSetByCallerMagnitude(Row.MagnitudeTag, Magnitude);
+
+    // 자신의 AbilitySystemComponent에 보상을 적용한다.
+    const FActiveGameplayEffectHandle Handle = ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+
+    // Instant GE는 적용이 성공해도 유효한 ActiveHandle이 남지 않는다.
+    if (!Handle.WasSuccessfullyApplied())
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to apply reward: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    UE_LOG(LogTemp, Log,TEXT("[Growth] Reward applied: %s | Magnitude=%.2f"),*AugmentId.ToString(), Magnitude);
+
+    return true;
+}
+
 bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 {
 	// 효과 적용 중 발생하는 콜백에 의한 중복 선택을 방지
@@ -852,8 +976,11 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	// 함수가 종료되면 이전 값으로 자동 복구, 중간에 return false가 실행되어도 안전
 	TGuardValue<bool> SelectionGuard(bSelectingAugment, true);
 
-	// 현재 보유 단계에서 한 단계 강화
-	const int32 NewRank = GetAugmentRank(AugmentId) + 1;
+	// 대체 보상은 강화 단계를 보유하지 않는다.
+	const bool bReward = Row->Kind == EAugmentKind::Reward;
+
+	// 일반 증강만 기존 보유 단계에서 한 단계 증가시킨다.
+	const int32 NewRank = bReward ? 0 : GetAugmentRank(AugmentId) + 1;
 
 	bool bApplied = false;
 
@@ -862,6 +989,11 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	{
 	case EAugmentKind::Passive:
 		bApplied = ApplyPassive(AugmentId, *Row, NewRank);
+		break;
+
+	case EAugmentKind::Reward:
+		// 일회성 또는 기간제 대체 보상을 지급한다.
+		bApplied = ApplyReward(AugmentId, *Row);
 		break;
 
 	case EAugmentKind::Active:
@@ -879,8 +1011,11 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 		return false;
 	}
 
-	// 효과 적용 성공 이후에만 성장 상태를 변경
-	AugmentRanks.Add(AugmentId, NewRank);
+	// 대체 보상은 반복 획득할 수 있도록 보유 목록에 저장하지 않는다.
+	if (!bReward)
+	{
+		AugmentRanks.Add(AugmentId, NewRank);
+	}
 
 	// 선택이 완료된 후보 목록을 제거
 	CurrentOffers.Reset();

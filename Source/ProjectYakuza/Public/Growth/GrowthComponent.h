@@ -245,6 +245,10 @@ private:
 	*/
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
 
+	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
+	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.
+	bool ApplyReward(FName AugmentId, const FAugmentRow& Row);
+
 	/**
 	 * 내부 등급 추첨 결과.
 	 *
