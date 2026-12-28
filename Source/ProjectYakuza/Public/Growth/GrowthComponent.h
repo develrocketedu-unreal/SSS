@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Growth/AugmentTypes.h"
+#include "Growth/UI/AugmentCardData.h"
 #include "ActiveGameplayEffectHandle.h"
 #include "GrowthComponent.generated.h"
 
@@ -116,6 +117,19 @@ public:
 	int32 GetAugmentRank(FName AugmentId) const;
 
 	/**
+	 * 현재 선택 후보의 카드 표시 데이터를 생성한다.
+	 *
+	 * 증강의 정적 정보와 현재 보유 단계, 다음 단계의 효과 수치를 조회한다.
+	 * 후보 목록, 선택권 및 보유 상태는 변경하지 않는다.
+	 *
+	 * @param AugmentId 현재 선택 후보의 데이터테이블 RowName
+	 * @param OutCardData 생성된 카드 표시 데이터
+	 * @return 카드 정보를 정상적으로 생성했으면 true
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "Growth|Augment")
+	bool TryGetCardData(FName AugmentId, FAugmentCardData& OutCardData) const;
+
+	/**
 	 * 현재 레벨과 보유 증강을 기준으로
 	 * 중복되지 않는 증강 후보 3개를 추첨한다.
 	*
@@ -161,6 +175,9 @@ private:
 
 	// 재화 지급 및 정수 오버플로 경계값 검증.
 	friend class FAugmentCurrencyRewardTest;
+
+	// 증강 카드 표시 데이터와 조회 과정의 상태 보존 검증.
+	friend class FAugmentCardDataTest;
 
 #endif
 

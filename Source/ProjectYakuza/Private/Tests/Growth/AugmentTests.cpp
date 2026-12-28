@@ -764,9 +764,7 @@ bool FAugmentZeroWeightFallbackTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FAugmentCurrencyRewardTest,
-    "ProjectYakuza.Growth.Augment.CurrencyReward",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentCurrencyRewardTest,"ProjectYakuza.Growth.Augment.CurrencyReward",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
 )
 
@@ -841,5 +839,218 @@ bool FAugmentCurrencyRewardTest::RunTest(const FString& Parameters)
 
     return !HasAnyErrors();
 }
+
+// 증강 카드의 표시 정보와 조회 과정의 상태 보존을 검증한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentCardDataTest,"ProjectYakuza.Growth.Augment.CardData",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentCardDataTest::RunTest(const FString& Parameters)
+{
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    // 실제 프로젝트 에셋에 의존하지 않는 임시 테이블을 생성한다.
+    TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Values(NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get()) ||
+        !TestNotNull(TEXT("Table created"), Table.Get()) ||
+        !TestNotNull(TEXT("Values created"), Values.Get()))
+    {
+        return false;
+    }
+
+    // 실제 증강 데이터테이블과 동일한 행 구조체를 사용한다.
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 테스트에서 사용할 증강 ID를 정의한다.
+    const FName AttackId(TEXT("AttackSpeed"));
+    const FName HealId(TEXT("EmergencyRepair"));
+    const FName CurrencyId(TEXT("Salvage"));
+
+    // 실제 급속 재장전과 동일한 강화 단계별 배율을 구성한다.
+    FRichCurve& AttackCurve = Values->AddRichCurve(AttackId);
+
+    AttackCurve.AddKey(1.0f, 1.2f);
+    AttackCurve.AddKey(2.0f, 1.4f);
+    AttackCurve.AddKey(3.0f, 1.6f);
+    AttackCurve.AddKey(4.0f, 1.8f);
+    AttackCurve.AddKey(5.0f, 2.0f);
+
+    // 기존 테스트 헬퍼를 재사용하여 일반 패시브를 생성한다.
+    FAugmentRow AttackRow = AugmentTest::MakeNormal(EAugmentGrade::Bronze);
+
+    AttackRow.DisplayName = FText::FromString(TEXT("급속 재장전"));
+    AttackRow.EffectLabel = FText::FromString(TEXT("공격속도 증가"));
+    AttackRow.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+    // 강화 단계에 따라 서로 다른 수치를 조회하도록 커브를 연결한다.
+    AttackRow.Magnitude.SetScalingValue(1.0f, AttackId, Values.Get());
+
+    Table->AddRow(AttackId, AttackRow);
+
+    // 즉시 회복 보상의 표시 데이터를 구성한다.
+    // 실제 GE 적용은 이번 테스트의 검증 범위에서 제외한다.
+    FAugmentRow HealRow = AugmentTest::MakeFallback();
+
+    HealRow.DisplayName = FText::FromString(TEXT("긴급 수복"));
+    HealRow.MagnitudeTag = AugmentTags::HealAmount;
+    HealRow.Magnitude.Value = 0.3f;
+
+    Table->AddRow(HealId, HealRow);
+
+    // 재화 보상은 GameplayEffect와 GameplayTag를 사용하지 않는다.
+    FAugmentRow CurrencyRow;
+
+    CurrencyRow.DisplayName = FText::FromString(TEXT("전리품 회수"));
+    CurrencyRow.Kind = EAugmentKind::Reward;
+    CurrencyRow.Source = EAugmentSource::Fallback;
+    CurrencyRow.RewardType = ERewardType::Currency;
+    CurrencyRow.MaxRank = 1;
+    CurrencyRow.Magnitude.Value = 100.0f;
+
+    Table->AddRow(CurrencyId, CurrencyRow);
+
+    // 실제 카드 조회가 가능한 상태를 직접 구성한다.
+    Growth->AugmentTable = Table.Get();
+    Growth->PendingChoices = 1;
+    Growth->CurrentOffers = { AttackId, HealId, CurrencyId };
+
+    // 카드 조회 결과를 저장한다.
+    FAugmentCardData Card;
+
+    // Case 1. 신규 패시브 획득 시 현재 단계는 0, 다음 단계는 1이다.
+    TestTrue(TEXT("New passive card must be available"),Growth->TryGetCardData(AttackId, Card));
+
+    TestEqual(TEXT("Card ID"), Card.Id, AttackId);
+
+    TestEqual(TEXT("Display name"),Card.DisplayName.ToString(), FString(TEXT("급속 재장전")));
+
+    TestEqual(TEXT("Card kind"),Card.Kind, EAugmentKind::Passive);
+
+    TestEqual(TEXT("Card grade"),Card.Grade, EAugmentGrade::Bronze);
+
+    TestEqual(TEXT("New passive current rank"),Card.CurrentRank, 0);
+
+    TestEqual(TEXT("New passive next rank"),Card.NextRank, 1);
+
+    TestEqual(TEXT("Passive max rank"),Card.MaxRank, 5);
+
+    TestEqual(TEXT("Attack speed display format"),Card.ValueFormat, EAugmentValueFormat::Multiplier);
+
+    TestTrue(TEXT("New passive current value must be zero"),FMath::IsNearlyZero(Card.CurrentValue));
+
+    TestTrue(TEXT("New passive next value must be 1.2"),FMath::IsNearlyEqual(Card.NextValue, 1.2f));
+
+    // Case 2. 급속 재장전을 이미 2단계 보유한 상태를 구성한다.
+    Growth->AugmentRanks.Add(AttackId, 2);
+
+    TestTrue(TEXT("Owned passive card must be available"),Growth->TryGetCardData(AttackId, Card));
+
+    TestEqual(TEXT("Owned passive current rank"),Card.CurrentRank, 2);
+
+    TestEqual(TEXT("Owned passive next rank"),Card.NextRank, 3);
+
+    // Case 3. 현재 단계와 다음 단계의 커브 수치를 각각 검증한다.
+    TestTrue(TEXT("Current multiplier must be 1.4"),FMath::IsNearlyEqual(Card.CurrentValue, 1.4f));
+
+    TestTrue(TEXT("Next multiplier must be 1.6"),FMath::IsNearlyEqual(Card.NextValue, 1.6f));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Passive | Rank=%d->%d | Value=%.2f->%.2f"),
+        Card.CurrentRank,Card.NextRank,Card.CurrentValue,Card.NextValue));
+
+    // Case 4. 즉시 회복 보상은 강화 단계와 이전 효과 수치를 표시하지 않는다.
+    TestTrue(TEXT("Heal card must be available"),Growth->TryGetCardData(HealId, Card));
+
+    TestEqual(TEXT("Heal card kind"),Card.Kind, EAugmentKind::Reward);
+
+    TestEqual(TEXT("Heal reward type"),Card.RewardType, ERewardType::Effect);
+
+    TestEqual(TEXT("Heal display format"),Card.ValueFormat, EAugmentValueFormat::Percent);
+
+    TestEqual(TEXT("Reward current rank"),Card.CurrentRank, 0);
+
+    TestEqual(TEXT("Reward next rank"),Card.NextRank, 0);
+
+    TestEqual(TEXT("Reward max rank"),Card.MaxRank, 0);
+
+    TestTrue(TEXT("Heal amount must be 30 percent"),FMath::IsNearlyEqual(Card.NextValue, 0.3f));
+
+    TestTrue(TEXT("Instant reward duration must be zero"),FMath::IsNearlyZero(Card.Duration));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Heal | Value=%.2f"),Card.NextValue));
+
+    // Case 5. 재화 보상의 지급 방식과 지급 예정 수치를 검증한다.
+    TestTrue(TEXT("Currency card must be available"),Growth->TryGetCardData(CurrencyId, Card));
+
+    TestEqual(TEXT("Currency reward type"),Card.RewardType, ERewardType::Currency);
+
+    TestEqual(TEXT("Currency display format"),Card.ValueFormat, EAugmentValueFormat::Currency);
+
+    TestTrue(TEXT("Currency value must be 100"),FMath::IsNearlyEqual(Card.NextValue, 100.0f));
+
+    // 카드 조회만으로 실제 재화가 지급되어서는 안 된다.
+    TestEqual(TEXT("Card lookup must not grant currency"),Growth->GetRewardCurrency(), int64(0));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Currency | Value=%.2f"),Card.NextValue));
+
+    // Case 6. 현재 후보에 포함되지 않은 ID의 조회를 거부한다.
+    const FName InvalidId(TEXT("InvalidAugment"));
+
+    TestFalse(TEXT("Invalid card lookup must fail"),Growth->TryGetCardData(InvalidId, Card));
+
+    // Case 7. 실패한 조회에 이전 카드 정보가 남아 있지 않아야 한다.
+    TestTrue(TEXT("Failed lookup must clear ID"),Card.Id.IsNone());
+
+    TestTrue(TEXT("Failed lookup must clear display name"),Card.DisplayName.IsEmpty());
+
+    TestTrue(TEXT("Failed lookup must clear value"),FMath::IsNearlyZero(Card.NextValue));
+
+    TestEqual(TEXT("Failed lookup must clear format"),Card.ValueFormat, EAugmentValueFormat::None);
+
+    // Case 8. 동일한 카드를 반복 조회해도 게임 상태가 바뀌지 않아야 한다.
+    const TArray<FName> OriginalOffers = Growth->CurrentOffers;
+    const int32 OriginalChoices = Growth->GetPendingChoices();
+
+    for (int32 Index = 0; Index < 100; ++Index)
+    {
+        TestTrue(TEXT("Repeated card lookup must succeed"),Growth->TryGetCardData(AttackId, Card));
+
+        TestTrue(TEXT("Repeated lookup must preserve next value"),FMath::IsNearlyEqual(Card.NextValue, 1.6f));
+    }
+
+    TestTrue(TEXT("Card lookup must preserve offers"),Growth->CurrentOffers == OriginalOffers);
+
+    TestEqual(TEXT("Card lookup must preserve pending choices"),Growth->GetPendingChoices(), OriginalChoices);
+
+    TestEqual(TEXT("Card lookup must preserve augment rank"),Growth->GetAugmentRank(AttackId), 2);
+
+    TestEqual(TEXT("Card lookup must preserve currency"),Growth->GetRewardCurrency(), int64(0));
+
+    AddInfo(TEXT("[CardData] Repeated=100 | State preserved"));
+
+    // Case 9. 최대 단계에 도달한 일반 증강의 조회를 거부한다.
+    Growth->AugmentRanks.Add(AttackId, 5);
+
+    TestFalse(TEXT("Max rank card lookup must fail"),Growth->TryGetCardData(AttackId, Card));
+
+    TestTrue(TEXT("Max rank failure must clear card"),Card.Id.IsNone());
+
+    // Case 10. 선택권이 없으면 대체 보상도 조회할 수 없다.
+    Growth->PendingChoices = 0;
+
+    TestFalse(TEXT("No pending choices must reject card lookup"),Growth->TryGetCardData(CurrencyId, Card));
+
+    TestTrue(TEXT("No choices failure must clear card"),Card.Id.IsNone());
+
+    AddInfo(TEXT("[CardData] Invalid ID, max rank and no choices verified"));
+
+    return !HasAnyErrors();
+}
+
+
+
 
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -15,6 +15,52 @@
 #include "GameFramework/Actor.h"
 #include "Templates/UnrealTemplate.h"
 
+namespace
+{
+	/**
+	 * 증강의 지급 방식과 기존 GameplayTag를 이용해
+	 * 카드에 표시할 수치 형식을 결정한다.
+	 *
+	 * 개별 증강의 RowName에 의존하지 않으므로
+	 * 같은 효과를 사용하는 다른 증강에도 재사용할 수 있다.
+	 */
+	EAugmentValueFormat ResolveValueFormat(const FAugmentRow& Row)
+	{
+		// 재화 보상에는 GameplayTag가 없으므로 지급 방식을 먼저 확인한다.
+		if (Row.RewardType == ERewardType::Currency)
+		{
+			return EAugmentValueFormat::Currency;
+		}
+
+		// 공격속도 배율은 증가율로 변환하여 표시한다.
+		if (Row.MagnitudeTag == AugmentTags::AttackSpeedMultiplier)
+		{
+			return EAugmentValueFormat::Multiplier;
+		}
+
+		// 최대 체력 증가는 고정 수치로 표시한다.
+		if (Row.MagnitudeTag == AugmentTags::MaxHealthBonus)
+		{
+			return EAugmentValueFormat::Flat;
+		}
+
+		// 체력 재생은 초당 회복량으로 표시한다.
+		if (Row.MagnitudeTag == AugmentTags::HealthRegen)
+		{
+			return EAugmentValueFormat::PerSecond;
+		}
+
+		// 긴급 수복은 최대 체력 대비 회복 비율을 표시한다.
+		if (Row.MagnitudeTag == AugmentTags::HealAmount)
+		{
+			return EAugmentValueFormat::Percent;
+		}
+
+		// 표시 형식이 정의되지 않은 경우 원본 수치 노출을 생략한다.
+		return EAugmentValueFormat::None;
+	}
+}
+
 UGrowthComponent::UGrowthComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
@@ -300,6 +346,119 @@ int32 UGrowthComponent::GetAugmentRank(FName AugmentId) const
 {
 	// 보유하지 않은 증강은 0단계로 처리한다.
 	return AugmentRanks.FindRef(AugmentId);
+}
+
+bool UGrowthComponent::TryGetCardData(FName AugmentId, FAugmentCardData& OutCardData) const
+{
+    // 조회 실패 시 이전 카드 정보가 남지 않도록 초기화한다.
+    OutCardData = FAugmentCardData{};
+
+    // 현재 실제로 선택 가능한 후보만 카드로 구성한다.
+    // 기존 선택권 및 후보 목록 검증 로직을 재사용한다.
+    if (!CanSelectAugment(AugmentId))
+    {
+        return false;
+    }
+
+    // 데이터테이블에서 증강 정의를 조회한다.
+    const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(AugmentId,TEXT("UGrowthComponent::TryGetCardData"),false);
+
+    if (!Row)
+    {
+        return false;
+    }
+
+    // 모든 검증을 통과한 데이터만 최종 출력에 전달한다.
+    FAugmentCardData CardData;
+
+    // 카드에 표시할 기본 정보를 복사한다.
+    CardData.Id = AugmentId;
+    CardData.DisplayName = Row->DisplayName;
+    CardData.EffectLabel = Row->EffectLabel;
+    CardData.Description = Row->Description;
+    CardData.Icon = Row->Icon;
+
+    // 증강 종류와 등급, 지급 방식을 설정한다.
+    CardData.Kind = Row->Kind;
+    CardData.Grade = Row->Grade;
+    CardData.RewardType = Row->RewardType;
+
+    // 효과 수치의 표시 형식을 결정한다.
+    CardData.ValueFormat = ResolveValueFormat(*Row);
+
+    const bool bReward = Row->Kind == EAugmentKind::Reward;
+
+    // 일반 증강만 현재 단계와 다음 강화 단계를 표시한다.
+    // 대체 보상은 구조체 기본값인 0단계를 유지한다.
+    if (!bReward)
+    {
+        CardData.CurrentRank = GetAugmentRank(AugmentId);
+        CardData.NextRank = CardData.CurrentRank + 1;
+        CardData.MaxRank = Row->MaxRank;
+    }
+
+    // 표시할 수치가 존재하는 증강만 커브를 평가한다.
+    if (CardData.ValueFormat != EAugmentValueFormat::None)
+    {
+        const FRealCurve* EvaluatedCurve = nullptr;
+
+        // 기존에 보유한 증강은 현재 단계의 효과 수치도 조회한다.
+        // 신규 획득 및 대체 보상은 이전 단계 수치가 없다.
+        if (CardData.CurrentRank > 0)
+        {
+            const bool bCurrentValid = Row->Magnitude.EvaluateCurveAtLevel(CardData.CurrentValue,EvaluatedCurve,
+                static_cast<float>(CardData.CurrentRank),TEXT("UGrowthComponent::TryGetCardData"));
+
+            if (!bCurrentValid || !FMath::IsFinite(CardData.CurrentValue))
+            {
+                UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid current card value: %s"),*AugmentId.ToString());
+
+                return false;
+            }
+        }
+
+        // 대체 보상은 항상 1단계 수치를 사용한다.
+        // 일반 증강은 다음 강화 단계의 수치를 사용한다.
+        const int32 ValueRank = bReward ? 1 : CardData.NextRank;
+
+        EvaluatedCurve = nullptr;
+
+        const bool bNextValid = Row->Magnitude.EvaluateCurveAtLevel(CardData.NextValue,EvaluatedCurve,static_cast<float>(ValueRank),
+            TEXT("UGrowthComponent::TryGetCardData"));
+
+        if (!bNextValid || !FMath::IsFinite(CardData.NextValue))
+        {
+            UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid next card value: %s"),*AugmentId.ToString());
+
+            return false;
+        }
+    }
+
+    // 기간제 효과의 지속시간은 GameplayEffect 원본에서 조회한다.
+    // 데이터테이블에 동일한 지속시간을 중복 저장하지 않는다.
+    if (Row->EffectClass)
+    {
+        const UGameplayEffect* EffectCDO = Row->EffectClass.GetDefaultObject();
+
+        if (IsValid(EffectCDO) && EffectCDO->DurationPolicy == EGameplayEffectDurationType::HasDuration)
+        {
+            float EffectDuration = 0.0f;
+
+            // 현재 프로젝트는 GE 레벨 1에서 효과를 적용한다.
+            const bool bDurationValid = EffectCDO->DurationMagnitude.GetStaticMagnitudeIfPossible(1.0f, EffectDuration);
+
+            // 정적으로 조회할 수 있는 유효한 지속시간만 표시한다.
+            if (bDurationValid && FMath::IsFinite(EffectDuration) && EffectDuration > 0.0f)
+            {
+                CardData.Duration = EffectDuration;
+            }
+        }
+    }
+
+    // 생성이 완료된 카드 정보만 출력한다.
+    OutCardData = MoveTemp(CardData);
+
+    return true;
 }
 
 bool UGrowthComponent::CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const
