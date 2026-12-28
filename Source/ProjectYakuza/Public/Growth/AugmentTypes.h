@@ -1,0 +1,152 @@
+﻿// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataTable.h"
+#include "GameplayTagContainer.h"
+#include "ScalableFloat.h"
+#include "AugmentTypes.generated.h"
+
+class UGameplayAbility;
+class UGameplayEffect;
+class UTexture2D;
+
+/**
+ * 증강 사용 방식
+ * 액티브는 QWER 슬롯에 장착하여 직접 사용
+ * 패시브는 별도 스킬슬롯 사용안함
+ */
+UENUM(BlueprintType)
+enum class EAugmentKind : uint8
+{
+	Passive UMETA(DisplayName = "패시브"),
+	Active UMETA(DisplayName = "액티브")
+};
+
+/**
+ * 증강의 희소성 등급.
+ * 레벨별 등장 가중치와 카드 공개 연출에 사용한다.
+ * 증강의 강화 단계(Rank)와는 독립적으로 관리한다.
+ */
+UENUM(BlueprintType)
+enum class EAugmentGrade : uint8
+{
+	Bronze   UMETA(DisplayName = "브론즈"),
+	Silver   UMETA(DisplayName = "실버"),
+	Gold     UMETA(DisplayName = "골드"),
+	Platinum UMETA(DisplayName = "플래티넘")
+};
+
+/**
+ * 증강의 최초 획득 경로.
+ * 이미 보유한 증강의 추가 강화 여부는
+ * 플레이어의 현재 보유 상태를 기준으로 별도 판정한다.
+ */
+UENUM(BlueprintType)
+enum class EAugmentSource : uint8
+{
+	// 레벨업 시 일반 추첨으로 획득한다.
+	Normal UMETA(DisplayName = "일반 추첨"),
+
+	// 특정 증강 조합을 통해 최초 획득한다.
+	Evolution UMETA(DisplayName = "진화 전용"),
+
+	// 일반 후보가 부족할 때 선택지를 보충한다.
+	Fallback UMETA(DisplayName = "예비 후보")
+};
+
+/**
+ * 증강 하나의 정적 정의 데이터.
+ *
+ * DataTable의 RowName을 증강의 고유 ID로 사용한다.
+ * 현재 강화 단계, 보유 여부 등 플레이 중 변경되는 상태는
+ * 데이터테이블과 분리하여 관리한다.
+ */
+USTRUCT(BlueprintType)
+struct PROJECTYAKUZA_API FAugmentRow : public FTableRowBase
+{
+    GENERATED_BODY()
+
+public:
+    //표시 정보
+    // 플레이어에게 표시되는 증강 고유 이름.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
+    FText DisplayName;
+
+    // 증강의 기능을 직관적으로 설명하는 이름.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
+    FText EffectLabel;
+
+    // 증강 효과 설명.
+    // 강화 단계에 따른 실제 수치는 UI에서 별도로 표시한다.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
+    FText Description;
+
+    // 증강 선택 카드에 표시할 아이콘.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Display")
+    TSoftObjectPtr<UTexture2D> Icon;
+
+
+    //증강 분류
+    // 액티브 또는 패시브 구분.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment")
+    EAugmentKind Kind = EAugmentKind::Passive;
+
+    // 증강의 희소성 등급.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment")
+    EAugmentGrade Grade = EAugmentGrade::Bronze;
+
+    // 증강의 최초 획득 경로.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment")
+    EAugmentSource Source = EAugmentSource::Normal;
+
+    // 동일 등급 내에서 사용하는 상대적 등장 가중치.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment", meta = (ClampMin = "0.0"))
+    float Weight = 100.0f;
+
+    // 동일 증강을 반복 획득하여 도달할 수 있는 최대 단계.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Augment", meta = (ClampMin = "1"))
+    int32 MaxRank = 1;
+
+
+    //증강 태그
+    // 증강의 속성, 공격 방식 및 특성을 분류하는 태그.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
+    FGameplayTagContainer Tags;
+
+    // 증강 후보에 포함되기 위해 모두 보유해야 하는 태그.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
+    FGameplayTagContainer RequiredTags;
+
+    // 하나라도 보유하고 있으면 후보에서 제외하는 태그.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tags")
+    FGameplayTagContainer BlockedTags;
+
+
+    //GAS 연동
+    // 액티브 스킬 또는 조건부 패시브에 사용할 능력 클래스.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS")
+    TSubclassOf<UGameplayAbility> AbilityClass;
+
+    // 능력치 변경 등에 사용할 GameplayEffect 클래스.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS")
+    TSubclassOf<UGameplayEffect> EffectClass;
+
+    // GameplayEffect에 효과 수치를 전달하는 SetByCaller 태그.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS")
+    FGameplayTag MagnitudeTag;
+
+    // 강화 단계에 따라 달라지는 효과 수치.
+    // 고정값 또는 CurveTable 기반 수치를 지원한다.
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS")
+    FScalableFloat Magnitude;
+
+#if WITH_EDITOR
+	/**
+	 * 에디터에서 증강 데이터의 유효성을 검사한다.
+	 * 잘못된 설정을 실제 게임 실행 전에 발견하기 위한 검증 함수.
+	 */
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
+};
