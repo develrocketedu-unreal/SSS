@@ -174,9 +174,9 @@ void UGA_BasicFire::FireAndScheduleNext()
 	
 	const bool bIsStunned =  ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned);
 	
-	if (!bIsStunned)
+	if (!bIsStunned && FireProjectile())
 	{
-		FireProjectile();
+		OnProjectileFired(GetAttackInterval());
 	}
 	
 	ScheduleNextAttack();

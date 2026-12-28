@@ -174,6 +174,10 @@ void UTargetingComponent::RefreshTarget()
     }
 
     CurrentTarget = BestTarget;
+    if (BestTarget && BestTarget != ExistingTarget)
+    {
+        TargetAcquired.Broadcast();
+    }
 }
 
 bool UTargetingComponent::CanTarget() const

@@ -22,6 +22,10 @@ public:
 	UGA_BasicFire();
 	
 protected:
+	// 실제 발사에 성공했을 때만 연출에 현재 공격 간격(초)을 전달한다.
+	UFUNCTION(BlueprintImplementableEvent, Category = "Combat|Animation")
+	void OnProjectileFired(float AttackInterval);
+
 	virtual void ActivateAbility(
 		const FGameplayAbilitySpecHandle Handle,
 		const FGameplayAbilityActorInfo* ActorInfo,
