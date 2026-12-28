@@ -23,6 +23,10 @@ public:
 	AEnemyCharacter* GetCurrentTarget() const;
 
 	AEnemyCharacter* GetTargetForShot();
+
+	// 첫 조준 또는 대상 교체가 확정되면 발사 전에 동기적으로 알린다.
+	DECLARE_EVENT(UTargetingComponent, FOnTargetAcquired)
+	FOnTargetAcquired& OnTargetAcquired() { return TargetAcquired; }
 	
 protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -48,4 +52,7 @@ public:
 
 	bool bRequireClearShot = true;
 	bool bTargetingActive = false;
+
+private:
+	FOnTargetAcquired TargetAcquired;
 };
