@@ -14,69 +14,10 @@
 #include "Components/SphereComponent.h"
 #include "EngineUtils.h"
 #include <limits>
-#include "Growth/XPDropSubsystem.h"
-#include "AbilitySystemComponent.h"
-#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "GrowthTestHelpers.h"
 
 namespace XPOrbTest
 {
-    /**
-     * 실제 게임 맵과 분리된 테스트용 월드를 생성한다.
-     * 충돌 이벤트가 발생하도록 월드 초기화와 BeginPlay를 수행한다.
-     */
-    static UWorld* CreateTestWorld()
-    {
-        if (!GEngine)
-        {
-            return nullptr;
-        }
-
-        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
-
-        if (!World)
-        {
-            return nullptr;
-        }
-
-        // 테스트 월드를 엔진에 등록한다.
-        // 액터 생성 및 제거 시 월드 컨텍스트를 정상적으로 조회할 수 있게 한다.
-        FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
-
-        WorldContext.SetCurrentWorld(World);
-
-        // 테스트 월드에 존재하는 액터를 초기화한다.
-        World->InitializeActorsForPlay(World->URL);
-
-        // 실제 Overlap 이벤트를 처리할 수 있도록 플레이를 시작한다.
-        World->GetWorldSettings()->NotifyBeginPlay();
-
-        return World;
-    }
-
-    /**
-     * 테스트 종료 시 월드와 월드 컨텍스트를 정리한다.
-     * 테스트 간 상태가 공유되지 않도록 생성한 자원을 반환한다.
-     */
-    static void DestroyTestWorld(UWorld* World)
-    {
-        if (!World)
-        {
-            return;
-        }
-
-        // BeginPlay를 수행한 액터의 종료 처리를 진행한다.
-        World->EndPlay(EEndPlayReason::Quit);
-
-        // 테스트용 월드 컨텍스트를 엔진에서 제거한다.
-        if (GEngine)
-        {
-            GEngine->DestroyWorldContext(World);
-        }
-
-        // 테스트 월드를 제거한다.
-        World->DestroyWorld(false);
-    }
-
     /**
      * 실제 성장 테스트 캐릭터를 이용해 플레이어를 생성한다.
      * 테스트용 PlayerState를 연결하여 플레이어 판정 조건을 구성한다.
@@ -123,44 +64,6 @@ namespace XPOrbTest
         Player->SetPlayerState(PlayerState);
 
         return Player;
-    }
-
-    /**
-     * 실제 몬스터 Blueprint를 이용해 비플레이어 캐릭터를 생성한다.
-     * 경험치 오브의 몬스터 획득 차단을 검증하는 데 사용한다.
-     */
-    static AEnemyCharacter* SpawnEnemy(UWorld* World, const FVector& Location)
-    {
-        if (!World)
-        {
-            return nullptr;
-        }
-
-        // 프로젝트에서 사용 중인 테스트 몬스터 클래스를 불러온다.
-        UClass* EnemyClass = LoadClass<AEnemyCharacter>(nullptr,TEXT("/Game/Game/Enemies/BP_TestEnemy.BP_TestEnemy_C"));
-
-        if (!EnemyClass)
-        {
-            return nullptr;
-        }
-
-        const FTransform SpawnTransform(FRotator::ZeroRotator, Location);
-
-        // AI 초기화 전에 테스트에 필요한 설정을 적용한다.
-        AEnemyCharacter* Enemy = World->SpawnActorDeferred<AEnemyCharacter>(EnemyClass,SpawnTransform,
-                nullptr,nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-
-        if (!IsValid(Enemy))
-        {
-            return nullptr;
-        }
-
-        // 이번 테스트에서는 AI 이동과 행동이 필요하지 않다.
-        Enemy->AutoPossessAI = EAutoPossessAI::Disabled;
-
-        Enemy->FinishSpawning(SpawnTransform);
-
-        return IsValid(Enemy) ? Enemy : nullptr;
     }
 
     /**
@@ -368,7 +271,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbCollectionTest,"ProjectYakuza.Growth.XPOr
 
 bool FXPOrbCollectionTest::RunTest(const FString& Parameters)
 {
-    UWorld* World = XPOrbTest::CreateTestWorld();
+    UWorld* World = GrowthTest::CreateTestWorld();
 
     if (!TestNotNull(TEXT("테스트 월드 생성"), World))
     {
@@ -378,7 +281,7 @@ bool FXPOrbCollectionTest::RunTest(const FString& Parameters)
     // 테스트 종료 시 해당 월드의 액터들과 자원을 정리한다.
     ON_SCOPE_EXIT
     {
-        XPOrbTest::DestroyTestWorld(World);
+        GrowthTest::DestroyTestWorld(World);
     };
 
     // 플레이어와 오브의 초기 위치를 다르게 설정한다.
@@ -455,7 +358,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbDuplicateCollectionTest,"ProjectYakuza.Gr
 bool FXPOrbDuplicateCollectionTest::RunTest(const FString& Parameters)
 {
     // 다른 테스트와 독립된 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
+    UWorld* World = GrowthTest::CreateTestWorld();
 
     if (!TestNotNull(TEXT("테스트 월드 생성"), World))
     {
@@ -464,7 +367,7 @@ bool FXPOrbDuplicateCollectionTest::RunTest(const FString& Parameters)
 
     ON_SCOPE_EXIT
     {
-        XPOrbTest::DestroyTestWorld(World);
+        GrowthTest::DestroyTestWorld(World);
     };
 
     const FVector PlayerLocation(0.f, 0.f, 100.f);
@@ -575,7 +478,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FXPOrbNonPlayerTest::RunTest(const FString& Parameters)
 {
     // 몬스터와 플레이어의 접촉을 검증할 독립 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
+    UWorld* World = GrowthTest::CreateTestWorld();
 
     if (!TestNotNull(TEXT("테스트 월드 생성"), World))
     {
@@ -584,7 +487,7 @@ bool FXPOrbNonPlayerTest::RunTest(const FString& Parameters)
 
     ON_SCOPE_EXIT
     {
-        XPOrbTest::DestroyTestWorld(World);
+        GrowthTest::DestroyTestWorld(World);
     };
 
     const FVector PlayerLocation(0.f, 0.f, 100.f);
@@ -606,7 +509,7 @@ bool FXPOrbNonPlayerTest::RunTest(const FString& Parameters)
         return false;
     }
 
-    AEnemyCharacter* Enemy = XPOrbTest::SpawnEnemy(World, EnemyLocation);
+    AEnemyCharacter* Enemy = GrowthTest::SpawnEnemy(World, EnemyLocation);
 
     if (!TestNotNull(TEXT("몬스터 생성"), Enemy))
     {
@@ -702,7 +605,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbInvalidSpawnTest,"ProjectYakuza.Growth.XP
 bool FXPOrbInvalidSpawnTest::RunTest(const FString& Parameters)
 {
     // 다른 테스트와 독립된 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
+    UWorld* World = GrowthTest::CreateTestWorld();
 
     if (!TestNotNull(TEXT("테스트 월드 생성"), World))
     {
@@ -711,7 +614,7 @@ bool FXPOrbInvalidSpawnTest::RunTest(const FString& Parameters)
 
     ON_SCOPE_EXIT
     {
-        XPOrbTest::DestroyTestWorld(World);
+        GrowthTest::DestroyTestWorld(World);
     };
 
     const FVector OrbLocation(0.f, 0.f, 100.f);
@@ -805,7 +708,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbImmediateCollectionTest,"ProjectYakuza.Gr
 bool FXPOrbImmediateCollectionTest::RunTest(const FString& Parameters)
 {
     // 즉시 획득 상황을 검증하기 위한 독립 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
+    UWorld* World = GrowthTest::CreateTestWorld();
 
     if (!TestNotNull(TEXT("테스트 월드 생성"), World))
     {
@@ -814,7 +717,7 @@ bool FXPOrbImmediateCollectionTest::RunTest(const FString& Parameters)
 
     ON_SCOPE_EXIT
     {
-        XPOrbTest::DestroyTestWorld(World);
+        GrowthTest::DestroyTestWorld(World);
     };
 
     const FVector PlayerLocation(0.f, 0.f, 100.f);
@@ -887,358 +790,6 @@ bool FXPOrbImmediateCollectionTest::RunTest(const FString& Parameters)
 
     AddInfo(FString::Printf(TEXT("[XPOrb ImmediateCollection] Spawned=%s | BeforeXP=%d | AfterXP=%d | RemainingOrbs=%d"),
         bSpawned ? TEXT("True") : TEXT("False"),BeforeXP,Growth->GetXP(),AfterCount));
-
-    return true;
-}
-
-/**
- * 몬스터의 GAS 체력이 0에 도달했을 때
- * 경험치 드롭 시스템이 사망 이벤트를 수신하는지 검증한다.
- *
- * 실제 몬스터 생성 및 사망 처리 경로를 사용한다.
- */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPDropDeathEventTest,"ProjectYakuza.Growth.XPDrop.DeathEvent",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
-
-bool FXPDropDeathEventTest::RunTest(const FString& Parameters)
-{
-    // 다른 테스트와 분리된 독립 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
-
-    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
-    {
-        return false;
-    }
-
-    ON_SCOPE_EXIT
-    {
-        XPOrbTest::DestroyTestWorld(World);
-    };
-
-    // 월드 초기화 과정에서 경험치 드롭 시스템이
-    // 자동으로 생성되었는지 확인한다.
-    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
-
-    if (!TestNotNull(TEXT("경험치 드롭 시스템 생성"), XPDrop))
-    {
-        return false;
-    }
-
-    const FVector EnemyLocation(0.f, 0.f, 100.f);
-
-    // 실제 프로젝트에서 사용하는 테스트 몬스터를 생성한다.
-    AEnemyCharacter* Enemy = XPOrbTest::SpawnEnemy(World, EnemyLocation);
-
-    if (!TestTrue(TEXT("테스트 몬스터 생성"), IsValid(Enemy)))
-    {
-        return false;
-    }
-
-    // 서버 권한에서 사망 이벤트가 발생하는 조건을 확인한다.
-    if (!TestTrue(TEXT("몬스터 서버 권한 확인"),Enemy->HasAuthority()))
-    {
-        return false;
-    }
-
-    // 몬스터 생성 과정에서 드롭 시스템이 사망 이벤트를
-    // 자동으로 구독했는지 확인한다.
-    if (!TestTrue(TEXT("몬스터 사망 이벤트 자동 등록"),Enemy->OnEnemyDeath().IsBoundToObject(XPDrop)))
-    {
-        return false;
-    }
-
-    // 몬스터가 보유한 기존 GAS 컴포넌트를 조회한다.
-    UAbilitySystemComponent* ASC = Enemy->GetAbilitySystemComponent();
-
-    if (!TestTrue(TEXT("몬스터 ASC 조회"), IsValid(ASC)))
-    {
-        return false;
-    }
-
-    // 팀원이 구현한 기존 체력 Attribute를 사용한다.
-    const FGameplayAttribute HealthAttribute = UBaseAttributeSet::GetHealthAttribute();
-
-    // 사망 처리 이전의 체력을 기록한다.
-    const float BeforeHealth = ASC->GetNumericAttribute(HealthAttribute);
-
-    // 처음부터 사망한 몬스터로 테스트가 진행되는 것을 방지한다.
-    if (!TestTrue(TEXT("몬스터 초기 체력 확인"),BeforeHealth > 0.f))
-    {
-        return false;
-    }
-
-    if (!TestFalse(TEXT("몬스터 초기 생존 상태 확인"),Enemy->IsDead()))
-    {
-        return false;
-    }
-
-    // 사망 이후에도 테스트 로그에서 몬스터를 식별할 수 있도록 기록한다.
-    const FString EnemyName = Enemy->GetName();
-
-    // 사망 처리 이전의 이벤트 수신 횟수를 기록한다.
-    const int32 BeforeDeathCount = XPDrop->DeathEventCount;
-
-    // 몬스터 생성만으로 사망 이벤트가 발생하면 안 된다.
-    TestEqual(TEXT("사망 이전 이벤트 수신 횟수"),BeforeDeathCount, 0);
-
-    // GAS 체력을 0으로 변경하여 실제 사망 처리 경로를 실행한다.
-    // HandleDeath나 사망 이벤트를 테스트에서 직접 호출하지 않는다.
-    ASC->SetNumericAttributeBase(HealthAttribute, 0.f);
-
-    // 몬스터 사망 이벤트가 정확히 한 번 전달되어야 한다.
-    TestEqual(TEXT("몬스터 사망 이벤트 1회 수신"),XPDrop->DeathEventCount,BeforeDeathCount + 1);
-
-    // 몬스터가 즉시 제거되지 않은 경우
-    // 기존 사망 판정까지 정상적으로 적용되었는지 확인한다.
-    if (IsValid(Enemy))
-    {
-        TestTrue(TEXT("체력 소진 이후 사망 상태 확인"),Enemy->IsDead());
-
-        // 사망 처리 이후 체력이 0 이하인지 확인한다.
-        if (IsValid(ASC))
-        {
-            TestTrue(TEXT("몬스터 체력 소진 확인"),ASC->GetNumericAttribute(HealthAttribute) <= 0.f);
-        }
-    }
-
-    // 실제 사망 이벤트 수신 결과를 테스트 로그에 기록한다.
-    AddInfo(FString::Printf(TEXT("[XPDrop DeathEvent] Enemy=%s | BeforeHealth=%.2f | BeforeCount=%d | AfterCount=%d"),
-        *EnemyName,BeforeHealth,BeforeDeathCount,XPDrop->DeathEventCount));
-
-    return true;
-}
-
-/**
- * 살아 있는 몬스터가 단순 제거되는 경우를 검증한다.
- *
- * 웨이브 정리 및 게임 종료 등의 이유로 제거된 몬스터는
- * 정상적인 처치로 판정되어서는 안 된다.
- */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPDropDestroyWithoutDeathTest,"ProjectYakuza.Growth.XPDrop.DestroyWithoutDeath",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
-
-bool FXPDropDestroyWithoutDeathTest::RunTest(const FString& Parameters)
-{
-    // 독립적인 테스트 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
-
-    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
-    {
-        return false;
-    }
-
-    ON_SCOPE_EXIT
-    {
-        XPOrbTest::DestroyTestWorld(World);
-    };
-
-    // 현재 월드의 경험치 드롭 시스템을 조회한다.
-    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
-
-    if (!TestNotNull(TEXT("경험치 드롭 시스템 조회"), XPDrop))
-    {
-        return false;
-    }
-
-    const FVector EnemyLocation(0.f, 0.f, 100.f);
-
-    // 실제 프로젝트의 테스트 몬스터를 생성한다.
-    AEnemyCharacter* Enemy = XPOrbTest::SpawnEnemy(World, EnemyLocation);
-
-    if (!TestTrue(TEXT("테스트 몬스터 생성"), IsValid(Enemy)))
-    {
-        return false;
-    }
-
-    // 이벤트가 등록되지 않은 상태에서 테스트가
-    // 잘못 통과하는 것을 방지한다.
-    if (!TestTrue(TEXT("몬스터 사망 이벤트 등록 확인"),Enemy->OnEnemyDeath().IsBoundToObject(XPDrop)))
-    {
-        return false;
-    }
-
-    // 서버 권한에서 실행되는지 확인한다.
-    if (!TestTrue(TEXT("몬스터 서버 권한 확인"),Enemy->HasAuthority()))
-    {
-        return false;
-    }
-
-    // 정상적으로 살아 있는 몬스터만 제거 대상으로 사용한다.
-    if (!TestFalse(TEXT("제거 이전 몬스터 생존 확인"),Enemy->IsDead()))
-    {
-        return false;
-    }
-
-    // 단순 제거 이전의 사망 이벤트 수신 횟수를 기록한다.
-    const int32 BeforeDeathCount = XPDrop->DeathEventCount;
-
-    TestEqual(TEXT("초기 사망 이벤트 수신 횟수"),BeforeDeathCount, 0);
-
-    // 제거 이후에도 로그를 출력할 수 있도록 이름을 저장한다.
-    const FString EnemyName = Enemy->GetName();
-
-    // GAS 체력을 변경하지 않고 액터를 직접 제거한다.
-    // 웨이브 정리 및 강제 제거 상황을 재현한다.
-    const bool bDestroyed = Enemy->Destroy();
-
-    TestTrue(TEXT("몬스터 강제 제거 성공"), bDestroyed);
-
-    // 실제로 몬스터가 제거 처리되었는지 확인한다.
-    TestFalse(TEXT("강제 제거 이후 몬스터 유효성"),IsValid(Enemy));
-
-    // 단순 제거는 몬스터 처치로 판정되면 안 된다.
-    TestEqual(TEXT("단순 제거 시 사망 이벤트 미발생"),XPDrop->DeathEventCount,BeforeDeathCount);
-
-    // 강제 제거 전후의 이벤트 수신 횟수를 기록한다.
-    AddInfo(FString::Printf(TEXT("[XPDrop DestroyWithoutDeath] Enemy=%s | Destroyed=%s | BeforeCount=%d | AfterCount=%d"),
-        *EnemyName,bDestroyed ? TEXT("True") : TEXT("False"),BeforeDeathCount,XPDrop->DeathEventCount));
-
-    return true;
-}
-
-/**
- * 동일한 몬스터에 사망 조건이 반복해서 발생하는 경우를 검증한다.
- *
- * 최초 사망 이후 추가적인 체력 소진이 발생하더라도
- * 경험치 드롭 시스템은 사망 이벤트를 한 번만 수신해야 한다.
- */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPDropDuplicateDeathTest,"ProjectYakuza.Growth.XPDrop.DuplicateDeath",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
-
-bool FXPDropDuplicateDeathTest::RunTest(const FString& Parameters)
-{
-    // 중복 사망 조건을 검증할 독립 월드를 생성한다.
-    UWorld* World = XPOrbTest::CreateTestWorld();
-
-    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
-    {
-        return false;
-    }
-
-    ON_SCOPE_EXIT
-    {
-        XPOrbTest::DestroyTestWorld(World);
-    };
-
-    // 현재 월드의 경험치 드롭 시스템을 조회한다.
-    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
-
-    if (!TestNotNull(TEXT("경험치 드롭 시스템 조회"), XPDrop))
-    {
-        return false;
-    }
-
-    const FVector EnemyLocation(0.f, 0.f, 100.f);
-
-    // 중복 사망 조건을 적용할 몬스터를 생성한다.
-    AEnemyCharacter* Enemy = XPOrbTest::SpawnEnemy(World, EnemyLocation);
-
-    if (!TestTrue(TEXT("테스트 몬스터 생성"), IsValid(Enemy)))
-    {
-        return false;
-    }
-
-    // 실제 서버 권한에서 사망 이벤트가 발생하는지 확인한다.
-    if (!TestTrue(TEXT("몬스터 서버 권한 확인"),Enemy->HasAuthority()))
-    {
-        return false;
-    }
-
-    // 경험치 드롭 시스템의 자동 이벤트 등록 여부를 확인한다.
-    if (!TestTrue(TEXT("몬스터 사망 이벤트 등록 확인"),Enemy->OnEnemyDeath().IsBoundToObject(XPDrop)))
-    {
-        return false;
-    }
-
-    // 몬스터의 기존 GAS 컴포넌트를 조회한다.
-    UAbilitySystemComponent* ASC = Enemy->GetAbilitySystemComponent();
-
-    if (!TestTrue(TEXT("몬스터 ASC 조회"), IsValid(ASC)))
-    {
-        return false;
-    }
-
-    const FGameplayAttribute HealthAttribute = UBaseAttributeSet::GetHealthAttribute();
-
-    const float BeforeHealth = ASC->GetNumericAttribute(HealthAttribute);
-
-    // 최초 생성 시 정상적인 생존 상태인지 확인한다.
-    if (!TestTrue(TEXT("몬스터 초기 체력 확인"),BeforeHealth > 0.f))
-    {
-        return false;
-    }
-
-    if (!TestFalse(TEXT("몬스터 초기 생존 확인"),Enemy->IsDead()))
-    {
-        return false;
-    }
-
-    const FString EnemyName = Enemy->GetName();
-
-    // 최초 사망 이전의 이벤트 수신 횟수를 기록한다.
-    const int32 BeforeDeathCount = XPDrop->DeathEventCount;
-
-    TestEqual(TEXT("초기 사망 이벤트 수신 횟수"),BeforeDeathCount, 0);
-
-    // 첫 번째 사망 조건을 발생시킨다.
-    ASC->SetNumericAttributeBase(HealthAttribute, 0.f);
-
-    const int32 FirstDeathCount = XPDrop->DeathEventCount;
-
-    // 최초 사망 이벤트는 정확히 한 번 전달되어야 한다.
-    TestEqual(TEXT("최초 사망 이벤트 1회 수신"),FirstDeathCount,BeforeDeathCount + 1);
-
-    // 액터가 즉시 제거되었다면 두 번째 사망 조건을
-    // 검증할 수 없으므로 테스트를 실패 처리한다.
-    if (!TestTrue(TEXT("중복 사망 검증용 몬스터 유지"),IsValid(Enemy)))
-    {
-        return false;
-    }
-
-    if (!TestTrue(TEXT("중복 사망 검증용 ASC 유지"),IsValid(ASC)))
-    {
-        return false;
-    }
-
-    // 기존 몬스터의 사망 판정이 적용되었는지 확인한다.
-    TestTrue(TEXT("최초 사망 상태 확인"),Enemy->IsDead());
-
-    // 실제로 첫 번째 체력 소진이 발생했는지 확인한다.
-    if (!TestTrue(TEXT("최초 체력 소진 확인"),ASC->GetNumericAttribute(HealthAttribute) <= 0.f))
-    {
-        return false;
-    }
-
-    // 동일한 값을 반복 설정하여 변경 이벤트가 생략되는 것을 방지한다.
-    // 두 번째 사망 조건을 재현하기 위해 체력만 임시로 복원한다.
-    ASC->SetNumericAttributeBase(HealthAttribute, 1.f);
-
-    if (!TestTrue(TEXT("재검증을 위한 체력 변경 확인"),ASC->GetNumericAttribute(HealthAttribute) > 0.f))
-    {
-        return false;
-    }
-
-    // 체력이 임시로 변경되어도 기존 사망 처리는 유지되어야 한다.
-    TestTrue(TEXT("체력 변경 이후 기존 사망 상태 유지"),Enemy->IsDead());
-
-    // 두 번째 사망 조건을 발생시킨다.
-    ASC->SetNumericAttributeBase(HealthAttribute, 0.f);
-
-    if (IsValid(ASC))
-    {
-        TestTrue(TEXT("두 번째 체력 소진 확인"),ASC->GetNumericAttribute(HealthAttribute) <= 0.f);
-    }
-
-    const int32 SecondDeathCount = XPDrop->DeathEventCount;
-
-    // 동일 몬스터의 중복 사망으로 이벤트가 추가 발생하면 안 된다.
-    TestEqual(TEXT("중복 사망 이벤트 차단"),SecondDeathCount,FirstDeathCount);
-
-    // 전체 과정에서 사망 이벤트는 정확히 한 번만 수신되어야 한다.
-    TestEqual(TEXT("최종 사망 이벤트 수신 횟수"),SecondDeathCount,BeforeDeathCount + 1);
-
-    AddInfo(FString::Printf(TEXT("[XPDrop DuplicateDeath] Enemy=%s | BeforeCount=%d | FirstCount=%d | SecondCount=%d"),
-        *EnemyName,BeforeDeathCount,FirstDeathCount,SecondDeathCount));
 
     return true;
 }

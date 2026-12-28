@@ -1,6 +1,8 @@
 ﻿#include "Growth/XPDropSubsystem.h"
 
 #include "Character/EnemyCharacter.h"
+#include "Growth/GrowthTypes.h"
+#include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "ProjectYakuza.h"
@@ -51,6 +53,9 @@ void UXPDropSubsystem::Deinitialize()
 
 	ActorPreSpawnHandle.Reset();
 
+	// 월드 종료 시 기존 경험치 드롭 데이터를 정리한다.
+	XPDropCache.Empty();
+
 	Super::Deinitialize();
 }
 
@@ -64,6 +69,112 @@ void UXPDropSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		RegisterEnemy(*It);
 	}
+}
+
+bool UXPDropSubsystem::BuildDropCache(const UDataTable* InDropTable)
+{
+    // 유효하지 않은 데이터테이블은 캐시 구축에 사용할 수 없다.
+    if (!IsValid(InDropTable))
+    {
+        return false;
+    }
+
+    // 다른 종류의 데이터테이블이 잘못 전달되는 것을 방지한다.
+    if (InDropTable->GetRowStruct() != FXPDropData::StaticStruct())
+    {
+        return false;
+    }
+
+    // 등록된 몬스터가 없는 데이터테이블은 허용하지 않는다.
+    if (InDropTable->GetRowMap().IsEmpty())
+    {
+        return false;
+    }
+
+    // 모든 데이터의 검증이 완료되기 전까지 기존 캐시를 유지한다.
+    TMap<FSoftObjectPath, int32> NewCache;
+
+    // 등록된 행의 개수만큼 저장 공간을 미리 확보한다.
+    NewCache.Reserve(InDropTable->GetRowMap().Num());
+
+    bool bValid = true;
+
+    // 데이터테이블의 각 행을 순회하며 경험치 데이터를 등록한다.
+    InDropTable->ForeachRow<FXPDropData>(TEXT("UXPDropSubsystem::BuildDropCache"),
+        [&NewCache, &bValid](const FName& RowName,const FXPDropData& Row)
+        {
+            // 이전 행에서 오류가 발생한 경우 추가 등록을 중단한다.
+            if (!bValid)
+            {
+                return;
+            }
+
+            // 잘못된 몬스터 참조 또는 경험치량을 차단한다.
+            if (Row.EnemyClass.IsNull() || Row.XPAmount <= 0)
+            {
+                UE_LOG(LogProjectYakuza,Warning,TEXT("[XPDrop] Invalid drop data. Row=%s"),*RowName.ToString());
+
+                bValid = false;
+                return;
+            }
+
+            // 실제 몬스터 클래스를 로드하지 않고 참조 경로를 가져온다.
+            const FSoftObjectPath ClassPath = Row.EnemyClass.ToSoftObjectPath();
+
+            // 동일한 몬스터가 여러 행에 등록되는 것을 방지한다.
+            if (NewCache.Contains(ClassPath))
+            {
+                UE_LOG(LogProjectYakuza,Warning,TEXT("[XPDrop] Duplicate enemy class. Row=%s | Class=%s"),*RowName.ToString(),*ClassPath.ToString());
+
+                bValid = false;
+                return;
+            }
+
+            // 몬스터 클래스 경로와 경험치 지급량을 저장한다.
+            NewCache.Add(ClassPath, Row.XPAmount);
+        });
+
+    // 데이터 검증에 실패하면 기존 정상 캐시를 유지한다.
+    if (!bValid)
+    {
+        return false;
+    }
+
+    // 검증이 완료된 캐시의 저장 공간을 이전한다.
+    XPDropCache = MoveTemp(NewCache);
+
+    UE_LOG(LogProjectYakuza,Log,TEXT("[XPDrop] Drop cache built. Entries=%d"),XPDropCache.Num());
+
+    return true;
+}
+
+bool UXPDropSubsystem::TryGetXPAmount(TSubclassOf<AEnemyCharacter> EnemyClass,int32& OutXPAmount) const
+{
+	// 조회 실패 시 이전 경험치량이 재사용되는 것을 방지한다.
+	OutXPAmount = 0;
+
+	// 유효하지 않은 몬스터 클래스는 조회할 수 없다.
+	if (!IsValid(EnemyClass.Get()))
+	{
+		return false;
+	}
+
+	// 현재 몬스터의 클래스 경로를 캐시 조회 키로 사용한다.
+	const FSoftObjectPath ClassPath(EnemyClass.Get());
+
+	// 클래스 경로와 일치하는 경험치 지급량을 조회한다.
+	const int32* FoundXPAmount = XPDropCache.Find(ClassPath);
+
+	// 등록되지 않은 몬스터는 경험치를 지급하지 않는다.
+	if (!FoundXPAmount)
+	{
+		return false;
+	}
+
+	// 조회된 경험치 지급량을 호출자에게 전달한다.
+	OutXPAmount = *FoundXPAmount;
+
+	return true;
 }
 
 void UXPDropSubsystem::HandleActorPreSpawn(AActor* Actor)

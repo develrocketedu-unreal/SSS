@@ -5,6 +5,7 @@
 #include "XPDropSubsystem.generated.h"
 
 class AEnemyCharacter;
+class UDataTable;
 
 /**
  * 몬스터 사망에 따른 경험치 오브 드롭을 관리한다.
@@ -29,6 +30,28 @@ public:
 	// 월드 플레이 시작 시 기존에 배치된 몬스터를 등록한다.
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 
+	/**
+	 * 경험치 드롭 데이터테이블을 기반으로 조회용 캐시를 구성한다.
+	 *
+	 * 유효하지 않은 데이터 또는 동일한 몬스터 클래스가
+	 * 중복 등록된 경우 기존 캐시를 유지하고 실패를 반환한다.
+	 *
+	 * @param InDropTable 몬스터별 경험치 드롭 데이터테이블
+	 * @return 전체 데이터의 캐시 구축 성공 여부
+	 */
+	bool BuildDropCache(const UDataTable* InDropTable);
+
+	/**
+	 * 몬스터 클래스에 등록된 경험치 지급량을 조회한다.
+	 *
+	 * 등록되지 않은 클래스는 경험치를 지급하지 않는다.
+	 *
+	 * @param EnemyClass 조회할 몬스터 클래스
+	 * @param OutXPAmount 조회된 경험치 지급량
+	 * @return 경험치 데이터 조회 성공 여부
+	 */
+	bool TryGetXPAmount(TSubclassOf<AEnemyCharacter> EnemyClass,int32& OutXPAmount) const;
+
 protected:
 	// 실제 게임 및 PIE 월드에서만 시스템을 생성한다.
 	virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
@@ -45,6 +68,10 @@ private:
 
 	// 월드 액터 생성 이벤트 해제에 사용할 핸들
 	FDelegateHandle ActorPreSpawnHandle;
+
+	// 몬스터 클래스 경로별 경험치 지급량을 저장한다.
+	// 사망 시 데이터테이블 전체 순회 및 클래스 동기 로딩을 방지한다.
+	TMap<FSoftObjectPath, int32> XPDropCache;
 
 #if WITH_DEV_AUTOMATION_TESTS
 
