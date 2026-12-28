@@ -15,6 +15,7 @@ public:
 	ATTRIBUTE_ACCESSORS_BASIC(UBaseAttributeSet, Health)
 	ATTRIBUTE_ACCESSORS_BASIC(UBaseAttributeSet, MaxHealth)
 	ATTRIBUTE_ACCESSORS_BASIC(UBaseAttributeSet, AttackSpeed)
+	ATTRIBUTE_ACCESSORS_BASIC(UBaseAttributeSet, AttackPower)
 
 	virtual void PreAttributeChange(const FGameplayAttribute& Attribute, float& NewValue) override;
 	virtual void PreAttributeBaseChange(const FGameplayAttribute& Attribute, float& NewValue) const override;
@@ -30,6 +31,12 @@ private:
 	
 	UPROPERTY(BlueprintReadOnly, ReplicatedUsing = OnRep_AttackSpeed, Category = "Attributes|Combat", meta = (AllowPrivateAccess = "true"))
 	FGameplayAttributeData AttackSpeed;
+
+	UPROPERTY(BlueprintReadOnly, ReplicatedUsing = OnRep_AttackPower, Category = "Attributes|Combat", meta = (AllowPrivateAccess = "true"))
+	FGameplayAttributeData AttackPower;
+
+	UFUNCTION()
+	void OnRep_AttackPower(const FGameplayAttributeData& OldAttackPower);
 
 	UFUNCTION()
 	void OnRep_Health(const FGameplayAttributeData& OldHealth);

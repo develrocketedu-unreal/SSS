@@ -57,6 +57,9 @@ AProjectYakuzaCharacter::AProjectYakuzaCharacter()
 
 void AProjectYakuzaCharacter::BeginPlay()
 {
+	// 타이머나 발사 직전 재탐색으로 대상이 바뀌면 다음 Tick을 기다리지 않는다.
+	TargetingComponent->OnTargetAcquired().AddUObject(this, &AProjectYakuzaCharacter::UpdateCombatRotation);
+
 	Super::BeginPlay();
 
 	bAutoAttackReady = true;
@@ -65,9 +68,9 @@ void AProjectYakuzaCharacter::BeginPlay()
 
 void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 {
-    Super::Tick(DeltaSeconds);
+	Super::Tick(DeltaSeconds);
 
-	UpdateCombatRotation(DeltaSeconds);
+	UpdateCombatRotation();
 }
 
 bool AProjectYakuzaCharacter::StartAutoAttack()
@@ -119,6 +122,7 @@ void AProjectYakuzaCharacter::NotifyControllerChanged()
 
 void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	TargetingComponent->OnTargetAcquired().RemoveAll(this);
 	bAutoAttackReady = false;
 
 	StopAutoAttack();
@@ -188,9 +192,9 @@ void AProjectYakuzaCharacter::TryStartTestAutoAttack()
 	}
 }
 
-void AProjectYakuzaCharacter::UpdateCombatRotation(float DeltaSeconds)
+void AProjectYakuzaCharacter::UpdateCombatRotation()
 {
-	AActor* Target = GetCombatTarget();
+	const AActor* Target = GetCombatTarget();
 
 	if (!IsValid(Target))
 	{
@@ -208,17 +212,7 @@ void AProjectYakuzaCharacter::UpdateCombatRotation(float DeltaSeconds)
 
 	EnterCombatRotation();
 
-	const FRotator CurrentRotation = GetActorRotation();
-	const FRotator DesiredRotation(0.0f, AimDirection.Rotation().Yaw, 0.0f);
-
-	const FRotator NewRotation =
-		FMath::RInterpConstantTo(
-			CurrentRotation,
-			DesiredRotation,
-			DeltaSeconds,
-			CombatRotationSpeed);
-
-	SetActorRotation(NewRotation);
+	SetActorRotation(FRotator(0.f, AimDirection.Rotation().Yaw, 0.f));
 }
 
 void AProjectYakuzaCharacter::EnterCombatRotation()
