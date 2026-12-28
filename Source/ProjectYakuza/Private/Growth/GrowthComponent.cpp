@@ -7,6 +7,11 @@
 #include "Engine/DataTable.h"
 #include "Engine/CurveTable.h"
 #include "Curves/RealCurve.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
+#include "GameplayEffect.h"
+#include "GameFramework/Actor.h"
+#include "Templates/UnrealTemplate.h"
 
 UGrowthComponent::UGrowthComponent()
 {
@@ -419,7 +424,7 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
 
             AccumulatedWeight += Candidate.Weight;
 
-            // 부동소수점 경계값에 대비해 마지막 유효 후보를 보존한다.
+            // 부동소수점 경계값에 대비해 마지막 유효 후보를 보존
             SelectedIndex = Index;
 
             if (Roll < AccumulatedWeight)
@@ -433,14 +438,14 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
             return false;
         }
 
-        // 6. 결정된 증강을 결과에 추가한다.
+        // 6. 결정된 증강을 결과에 추가
         Selected.Add(Candidates[SelectedIndex].Id);
 
-        // 7. 이미 당첨된 증강을 제거하여 중복 추첨을 방지한다.
+        // 7. 이미 당첨된 증강을 제거하여 중복 추첨을 방지
         Candidates.RemoveAtSwap(SelectedIndex);
     }
 
-    // 모든 슬롯의 추첨에 성공한 경우에만 결과를 전달한다.
+    // 모든 슬롯의 추첨에 성공한 경우에만 결과를 전달
     OutAugments = MoveTemp(Selected);
 
     return true;
@@ -448,17 +453,17 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
 
 bool UGrowthComponent::TryGetOffers(TArray<FName>& OutOffers)
 {
-	// 이전 호출에서 전달된 결과가 남지 않도록 초기화한다.
+	// 이전 호출에서 전달된 결과가 남지 않도록 초기화
 	OutOffers.Reset();
 
-	// 사용할 수 있는 증강 선택권이 없으면 후보를 제공하지 않는다.
+	// 사용할 수 있는 증강 선택권이 없으면 후보를 제공안함
 	if (PendingChoices <= 0)
 	{
 		return false;
 	}
 
-	// 이미 생성된 후보가 있다면 동일한 목록을 반환한다.
-	// UI 재호출을 통한 의도하지 않은 재추첨을 방지한다.
+	// 이미 생성된 후보가 있다면 동일한 목록을 반환
+	// UI 재호출을 통한 의도하지 않은 재추첨을 방지
 	if (CurrentOffers.Num() == OfferCount)
 	{
 		OutOffers = CurrentOffers;
@@ -466,7 +471,7 @@ bool UGrowthComponent::TryGetOffers(TArray<FName>& OutOffers)
 		return true;
 	}
 
-	// 후보가 없는 경우에만 새로운 증강을 추첨한다.
+	// 후보가 없는 경우에만 새로운 증강을 추첨
 	TArray<FName> NewOffers;
 
 	if (!TryRollAugments(NewOffers))
@@ -474,16 +479,16 @@ bool UGrowthComponent::TryGetOffers(TArray<FName>& OutOffers)
 		return false;
 	}
 
-	// 추첨 결과가 정상적인 후보 개수인지 확인한다.
+	// 추첨 결과가 정상적인 후보 개수인지 확인
 	if (NewOffers.Num() != OfferCount)
 	{
 		return false;
 	}
 
-	// 추첨이 성공한 경우에만 현재 후보 목록을 갱신한다.
+	// 추첨이 성공한 경우에만 현재 후보 목록을 갱신
 	CurrentOffers = MoveTemp(NewOffers);
 
-	// UI에서 사용할 수 있도록 후보 목록을 전달한다.
+	// UI에서 사용할 수 있도록 후보 목록을 전달
 	OutOffers = CurrentOffers;
 
 	return true;
@@ -497,25 +502,25 @@ bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
 		return false;
 	}
 
-	// 유효하지 않은 증강 ID는 선택할 수 없다.
+	// 유효하지 않은 증강 ID는 선택불가
 	if (AugmentId.IsNone())
 	{
 		return false;
 	}
 
-	// 정상적인 후보 목록이 생성되었는지 확인한다.
+	// 정상적인 후보 목록이 생성되었는지 확인
 	if (CurrentOffers.Num() != OfferCount)
 	{
 		return false;
 	}
 
-	// 현재 플레이어에게 제시된 증강만 선택할 수 있다.
+	// 현재 플레이어에게 제시된 증강만 선택가능
 	if (!CurrentOffers.Contains(AugmentId))
 	{
 		return false;
 	}
 
-	// 증강 데이터테이블의 유효성을 확인한다.
+	// 증강 데이터테이블의 유효성 확인
 	if (!IsValid(AugmentTable))
 	{
 		return false;
@@ -529,7 +534,212 @@ bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
 		return false;
 	}
 
-	// 추첨 이후 상태가 변경되었을 가능성을 고려하여
-	// 기존 획득 가능 조건을 다시 검사한다.
+	// 추첨 이후 상태가 변경되었을 가능성을 고려하여 기존 획득 가능 조건을 다시 검사한
 	return CanOfferAugment(AugmentId, *Row);
+}
+
+bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32 NewRank)
+{
+	// 패시브 증강의 효과 적용에 필요한 데이터를 확인
+	if (Row.Kind != EAugmentKind::Passive || !Row.EffectClass || !Row.MagnitudeTag.IsValid() || NewRank < 1 || NewRank > Row.MaxRank)
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive data: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 기존 캐릭터가 보유한 AbilitySystemComponent를 조회
+	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+	if (!IsValid(ASC))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] AbilitySystemComponent not found."));
+
+		return false;
+	}
+	
+	// 현재 증강 시스템은 지속형 패시브 효과를 관리
+	const UGameplayEffect* EffectCDO = Row.EffectClass.GetDefaultObject();
+
+	if (!IsValid(EffectCDO) || EffectCDO->DurationPolicy != EGameplayEffectDurationType::Infinite)
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive effect must be infinite: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// CT_AugmentValue에서 다음 강화 단계의 최종 효과량을 조회
+	float Magnitude = 0.0f;
+	const FRealCurve* EvaluatedCurve = nullptr;
+
+	const bool bEvaluated = Row.Magnitude.EvaluateCurveAtLevel(Magnitude,EvaluatedCurve,static_cast<float>(NewRank),
+		TEXT("UGrowthComponent::ApplyPassive"));
+
+	// 커브 조회 실패 및 잘못된 실수 값의 적용을 방지
+	if (!bEvaluated || !FMath::IsFinite(Magnitude))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid magnitude: %s / Rank=%d"),*AugmentId.ToString(),NewRank);
+
+		return false;
+	}
+	
+	// 이미 획득한 증강이라면 기존 GameplayEffect를 조회한다.
+	if (const FActiveGameplayEffectHandle* ExistingHandle = ActiveEffects.Find(AugmentId))
+	{
+		// ASC에 실제로 효과가 유지되고 있는지 확인한다.
+		const FActiveGameplayEffect* ActiveEffect = ASC->GetActiveGameplayEffect(*ExistingHandle);
+		if (ActiveEffect)
+		{
+			// 다른 종류의 효과를 잘못 갱신하지 않도록 확인한다.
+			if (ActiveEffect->Spec.Def != EffectCDO)
+			{
+				UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive effect mismatch: %s"),*AugmentId.ToString());
+
+				return false;
+			}
+
+			// 기존 효과의 SetByCaller 수치를 새 강화 단계로 갱신한다.
+			// 새로운 GameplayEffect를 추가로 생성하지 않는다.
+			const FActiveGameplayEffectHandle Handle = *ExistingHandle;
+
+			ASC->UpdateActiveGameplayEffectSetByCallerMagnitude(Handle,Row.MagnitudeTag,Magnitude);
+
+			// 갱신 이후에도 효과가 유효한지 확인한다.
+			const FActiveGameplayEffect* UpdatedEffect = ASC->GetActiveGameplayEffect(Handle);
+
+			if (!UpdatedEffect)
+			{
+				return false;
+			}
+
+			const float UpdatedMagnitude = UpdatedEffect->Spec.GetSetByCallerMagnitude(Row.MagnitudeTag,false);
+
+			if (!FMath::IsNearlyEqual(UpdatedMagnitude, Magnitude))
+			{
+				return false;
+			}
+
+			UE_LOG(LogTemp, Log,TEXT("[Growth] Passive upgraded: %s | Rank=%d | Magnitude=%.2f"),*AugmentId.ToString(),
+				NewRank,Magnitude);
+
+			return true;
+		}
+
+		// 외부 요인으로 제거된 효과의 오래된 핸들을 정리
+		ActiveEffects.Remove(AugmentId);
+	}
+	
+	// 최초 획득 또는 기존 효과 소실 시 새로운 효과를 생성
+	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
+
+	// 증강 효과의 출처를 성장 컴포넌트로 기록
+	Context.AddSourceObject(this);
+
+	// 강화 수치는 외부 커브에서 계산하므로 GE 레벨은 1로 유지
+	FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(Row.EffectClass,1.0f,Context);
+
+	if (!Spec.IsValid())
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to create effect spec: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 데이터테이블에서 조회한 효과량을 GameplayEffect에 전달
+	Spec.Data->SetSetByCallerMagnitude(Row.MagnitudeTag,Magnitude);
+
+	// 자신의 AbilitySystemComponent에 효과를 적용
+	const FActiveGameplayEffectHandle NewHandle = ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+
+	// 실제로 지속 효과가 등록되었는지 확인
+	if (!NewHandle.IsValid() || !ASC->GetActiveGameplayEffect(NewHandle))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to apply passive: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 재획득 시 기존 효과를 식별할 수 있도록 핸들을 보관
+	ActiveEffects.Add(AugmentId, NewHandle);
+
+	UE_LOG(LogTemp, Log,TEXT("[Growth] Passive applied: %s | Rank=%d | Magnitude=%.2f"),*AugmentId.ToString(),
+		NewRank,Magnitude);
+
+	return true;
+}
+
+bool UGrowthComponent::TrySelectAugment(FName AugmentId)
+{
+	// 효과 적용 중 발생하는 콜백에 의한 중복 선택을 방지
+	if (bSelectingAugment)
+	{
+		return false;
+	}
+
+	// 증강 획득 및 능력치 변경은 권한을 가진 소유자만 처리
+	if (!IsValid(GetOwner()) || !GetOwner()->HasAuthority())
+	{
+		return false;
+	}
+
+	// 선택권, 후보 포함 여부 및 최대 강화 단계를 확인
+	if (!CanSelectAugment(AugmentId))
+	{
+		return false;
+	}
+
+	// 선택한 증강의 데이터테이블 정보를 조회
+	const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(AugmentId,TEXT("UGrowthComponent::TrySelectAugment"),false);
+
+	if (!Row)
+	{
+		return false;
+	}
+
+	// 함수가 종료되면 이전 값으로 자동 복구, 중간에 return false가 실행되어도 안전
+	TGuardValue<bool> SelectionGuard(bSelectingAugment, true);
+
+	// 현재 보유 단계에서 한 단계 강화
+	const int32 NewRank = GetAugmentRank(AugmentId) + 1;
+
+	bool bApplied = false;
+
+	// 증강 종류에 따라 효과 적용 방식을 구분
+	switch (Row->Kind)
+	{
+	case EAugmentKind::Passive:
+		bApplied = ApplyPassive(AugmentId, *Row, NewRank);
+		break;
+
+	case EAugmentKind::Active:
+		// 액티브 스킬 획득 및 강화는 후속 작업에서 구현
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Active augment is not implemented: %s"),*AugmentId.ToString());
+		break;
+
+	default:
+		return false;
+	}
+
+	// 효과 적용 실패 시 선택권과 기존 후보를 유지
+	if (!bApplied)
+	{
+		return false;
+	}
+
+	// 효과 적용 성공 이후에만 성장 상태를 변경
+	AugmentRanks.Add(AugmentId, NewRank);
+
+	// 선택이 완료된 후보 목록을 제거
+	CurrentOffers.Reset();
+
+	// 증강 선택권을 정확히 1회 차감
+	--PendingChoices;
+
+	UE_LOG(LogTemp, Log,TEXT("[Growth] Augment selected: %s | Rank=%d | Pending=%d"),*AugmentId.ToString(),
+		NewRank,PendingChoices);
+
+	// 선택권 변경 사실을 UI 및 외부 시스템에 전달
+	OnChoicesChanged.Broadcast(PendingChoices);
+
+	return true;
 }

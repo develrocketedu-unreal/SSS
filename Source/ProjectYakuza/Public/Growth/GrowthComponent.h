@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Growth/AugmentTypes.h"
+#include "ActiveGameplayEffectHandle.h"
 #include "GrowthComponent.generated.h"
 
 class UDataTable;
@@ -82,6 +83,18 @@ public:
 	bool CanSelectAugment(FName AugmentId) const;
 
 	/**
+	* 현재 제시된 증강 중 하나를 선택한다.
+	*
+	* 효과 적용이 성공한 경우에만 강화 단계를 갱신하고
+	* 증강 선택권을 1회 소모한다.
+	*
+	* @param AugmentId 선택한 증강의 RowName
+	* @return 증강 선택 및 효과 적용 성공 여부
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
+	bool TrySelectAugment(FName AugmentId);
+	
+	/**
 	 * 현재 보유한 증강의 강화 단계를 반환한다.
 	 *
 	 * @param AugmentId DT_Augment의 RowName
@@ -150,6 +163,15 @@ private:
 	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
 	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
 	TArray<FName> CurrentOffers;
+	
+	// 현재 적용 중인 패시브 증강의 GameplayEffect 핸들.
+	// Key는 DT_Augment의 RowName.
+	// 동일 증강 재획득 시 기존 효과의 수치를 갱신하는 데 사용
+	UPROPERTY(Transient)
+	TMap<FName, FActiveGameplayEffectHandle> ActiveEffects;
+
+	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
+	bool bSelectingAugment = false;
 
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;
@@ -178,6 +200,19 @@ private:
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
 	bool CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const;
+	
+	/**
+	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
+	*
+	* 최초 획득 시 새로운 GameplayEffect를 적용하고,
+	* 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
+	*
+	* @param AugmentId 증강의 RowName
+	 * @param Row 증강 정의 데이터
+	 * @param NewRank 적용할 강화 단계
+	* @return 효과 적용 또는 갱신 성공 여부
+	*/
+	bool ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32 NewRank);
 
 	/**
 	 * 추첨 가능한 등급만 대상으로 가중치 추첨을 수행한다.
