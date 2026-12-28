@@ -306,7 +306,7 @@ bool FAugmentOfferPersistenceTest::RunTest(const FString& Parameters)
     Growth->AugmentRandom.Initialize(12345);
 
     TArray<FName> Offers;
-    
+
     // 1. 선택권이 없는 상태에서는 후보를 생성할 수 없어야 한다.
     Growth->PendingChoices = 0;
 
@@ -318,7 +318,7 @@ bool FAugmentOfferPersistenceTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Output must be empty without pending choices"),Offers.Num(),0);
 
     TestEqual(TEXT("No offers must be cached"),Growth->CurrentOffers.Num(),0);
-    
+
     // 2. 레벨업으로 선택권을 획득한 상태를 구성한다.
     Growth->PendingChoices = 1;
 
@@ -342,7 +342,7 @@ bool FAugmentOfferPersistenceTest::RunTest(const FString& Parameters)
 
     // 최초 추첨이 완료된 직후의 난수 상태를 저장한다.
     const int32 SeedAfterFirstRoll = Growth->AugmentRandom.GetCurrentSeed();
-    
+
     // 3. 선택창을 반복해서 열고 닫는 상황을 가정한다.
     constexpr int32 RequestCount = 100;
 
@@ -437,7 +437,7 @@ bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
     TestTable->AddRow(IdD, TestRow);
 
     Growth->AugmentTable = TestTable.Get();
-    
+
     // 1. 선택권은 있지만 후보가 생성되지 않은 상태.
     Growth->PendingChoices = 1;
 
@@ -457,7 +457,7 @@ bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Offered augment B must be selectable"),Growth->CanSelectAugment(IdB));
 
     TestTrue(TEXT("Offered augment C must be selectable"),Growth->CanSelectAugment(IdC));
-    
+
     // 4. 유효하지 않은 ID 선택 차단.
     TestFalse(TEXT("Cannot select an empty ID"),Growth->CanSelectAugment(NAME_None));
 
@@ -472,7 +472,7 @@ bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
 
     // 이후 검증을 위해 삭제한 데이터를 복원한다.
     TestTable->AddRow(IdC, TestRow);
-    
+
     // 7. 최대 강화 직전에는 추가 획득이 가능해야 한다.
     Growth->AugmentRanks.Add(IdA, 4);
 
