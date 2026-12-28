@@ -15,4 +15,7 @@ namespace ProjectGameplayTags
 	UE_DEFINE_GAMEPLAY_TAG(Ability_Test_Heal, "Ability.Test.Heal");
 	UE_DEFINE_GAMEPLAY_TAG(Cooldown_Test_SelfDamage, "Cooldown.Test.SelfDamage");
 	UE_DEFINE_GAMEPLAY_TAG(Ability_Attack_BasicFire, "Ability.Attack.BasicFire");
+
+	UE_DEFINE_GAMEPLAY_TAG(Upgrade_Lobby_AttackSpeed, "Upgrade.Lobby.AttackSpeed");
+	UE_DEFINE_GAMEPLAY_TAG(Upgrade_Lobby_MaxHealth, "Upgrade.Lobby.MaxHealth");
 }

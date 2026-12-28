@@ -5,6 +5,8 @@
 #include "GameFramework/SaveGame.h"
 #include "ProjectYakuzaSaveGame.generated.h"
 
+class FArchive;
+
 USTRUCT()
 struct PROJECTYAKUZA_API FPermanentUpgradeSaveEntry
 {
@@ -25,6 +27,8 @@ class PROJECTYAKUZA_API UProjectYakuzaSaveGame : public USaveGame
 	GENERATED_BODY()
 
 public:
+	bool WasDeserializedSuccessfully() const { return bDeserializedSuccessfully; }
+
 	// Bump when the serialized profile shape changes and requires migration.
 	UPROPERTY(SaveGame)
 	int32 SaveSchemaVersion = 1;
@@ -36,4 +40,10 @@ public:
 	// Persistent upgrade ownership only; temporary run upgrades are not stored here.
 	UPROPERTY(SaveGame)
 	TArray<FPermanentUpgradeSaveEntry> PermanentUpgrades;
+
+protected:
+	virtual void Serialize(FArchive& Ar) override;
+
+private:
+	bool bDeserializedSuccessfully = false;
 };

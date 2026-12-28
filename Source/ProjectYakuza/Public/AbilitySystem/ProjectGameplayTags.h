@@ -25,4 +25,8 @@ namespace ProjectGameplayTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Cooldown_Test_SelfDamage);
 	// Basic Abilities
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Ability_Attack_BasicFire);
+
+	// Persistent lobby upgrade identifiers
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Upgrade_Lobby_AttackSpeed);
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Upgrade_Lobby_MaxHealth);
 }

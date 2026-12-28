@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "Engine/DataTable.h"
+#include "GameplayTagContainer.h"
 #include "LobbyUpgradeDataAsset.generated.h"
 
 UENUM(BlueprintType)
@@ -31,6 +32,10 @@ USTRUCT(BlueprintType)
 struct PROJECTYAKUZA_API FLobbyUpgradeRow : public FTableRowBase
 {
 	GENERATED_BODY()
+
+	// Stable identifier stored in the player's permanent upgrade save entry.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lobby Upgrade", meta = (Categories = "Upgrade.Lobby"))
+	FGameplayTag UpgradeTag;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lobby Upgrade")
 	FText DisplayName;
