@@ -56,6 +56,30 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
 	bool TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade);
+	
+	/**
+	* 현재 선택 가능한 증강 후보를 요청한다.
+	*
+	* 기존 후보가 존재하면 동일한 후보를 반환한다.
+	* 후보가 없는 경우에만 새로 추첨한다.
+	*
+	* @param OutOffers 플레이어에게 제시할 증강 ID 목록
+	* @return 유효한 후보 3개를 확보하면 true
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
+	bool TryGetOffers(TArray<FName>& OutOffers);
+	
+	/**
+	* 지정된 증강을 현재 선택할 수 있는지 검사한다.
+	*
+	* 선택권 보유 여부, 현재 후보 포함 여부,
+	* 데이터 유효성 및 최대 강화 단계를 확인한다.
+	*
+	* @param AugmentId 선택하려는 증강의 RowName
+	* @return 선택 가능한 증강이면 true
+	*/
+	UFUNCTION(BlueprintPure, Category = "Growth|Augment")
+	bool CanSelectAugment(FName AugmentId) const;
 
 	/**
 	 * 현재 보유한 증강의 강화 단계를 반환한다.
@@ -88,12 +112,20 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	// 증강 추첨 무결성 테스트.
-	// 실제 데이터테이블 및 플레이어 상태 설정을 허용한다.
+	// 실제 데이터테이블 및 플레이어 상태 설정을 허용
 	friend class FAugmentUniqueCandidatesTest;
 
 	// 증강 후보 부족 예외 테스트.
-	// 테스트 전용 데이터테이블 설정을 허용한다.
+	// 테스트 전용 데이터테이블 설정을 허용
 	friend class FAugmentInsufficientPoolTest;
+	
+	// 증강 후보 보관 및 재추첨 방지 검증.
+	// 선택권, 후보 목록 및 난수 상태 확인을 허용
+	friend class FAugmentOfferPersistenceTest;
+
+	// 증강 선택 유효성 검증.
+	// 보유 강화 단계 및 선택 후보 상태 설정을 허용
+	friend class FAugmentSelectionValidationTest;
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -113,6 +145,11 @@ private:
 	// 예: AttackSpeed → 2 (급속 재장전 II)
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
+	
+	// 현재 플레이어에게 제시된 증강 후보 목록.
+	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
+	TArray<FName> CurrentOffers;
 
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;

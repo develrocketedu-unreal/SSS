@@ -445,3 +445,91 @@ bool UGrowthComponent::TryRollAugments(TArray<FName>& OutAugments)
 
     return true;
 }
+
+bool UGrowthComponent::TryGetOffers(TArray<FName>& OutOffers)
+{
+	// 이전 호출에서 전달된 결과가 남지 않도록 초기화한다.
+	OutOffers.Reset();
+
+	// 사용할 수 있는 증강 선택권이 없으면 후보를 제공하지 않는다.
+	if (PendingChoices <= 0)
+	{
+		return false;
+	}
+
+	// 이미 생성된 후보가 있다면 동일한 목록을 반환한다.
+	// UI 재호출을 통한 의도하지 않은 재추첨을 방지한다.
+	if (CurrentOffers.Num() == OfferCount)
+	{
+		OutOffers = CurrentOffers;
+
+		return true;
+	}
+
+	// 후보가 없는 경우에만 새로운 증강을 추첨한다.
+	TArray<FName> NewOffers;
+
+	if (!TryRollAugments(NewOffers))
+	{
+		return false;
+	}
+
+	// 추첨 결과가 정상적인 후보 개수인지 확인한다.
+	if (NewOffers.Num() != OfferCount)
+	{
+		return false;
+	}
+
+	// 추첨이 성공한 경우에만 현재 후보 목록을 갱신한다.
+	CurrentOffers = MoveTemp(NewOffers);
+
+	// UI에서 사용할 수 있도록 후보 목록을 전달한다.
+	OutOffers = CurrentOffers;
+
+	return true;
+}
+
+bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
+{
+	// 사용할 수 있는 선택권이 없는 경우.
+	if (PendingChoices <= 0)
+	{
+		return false;
+	}
+
+	// 유효하지 않은 증강 ID는 선택할 수 없다.
+	if (AugmentId.IsNone())
+	{
+		return false;
+	}
+
+	// 정상적인 후보 목록이 생성되었는지 확인한다.
+	if (CurrentOffers.Num() != OfferCount)
+	{
+		return false;
+	}
+
+	// 현재 플레이어에게 제시된 증강만 선택할 수 있다.
+	if (!CurrentOffers.Contains(AugmentId))
+	{
+		return false;
+	}
+
+	// 증강 데이터테이블의 유효성을 확인한다.
+	if (!IsValid(AugmentTable))
+	{
+		return false;
+	}
+
+	const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(AugmentId,TEXT("UGrowthComponent::CanSelectAugment"),false);
+
+	// 데이터테이블에 존재하지 않는 증강은 선택할 수 없다.
+	if (!Row)
+	{
+		return false;
+	}
+
+	// 추첨 이후 상태가 변경되었을 가능성을 고려하여
+	// 기존 획득 가능 조건을 다시 검사한다.
+	return CanOfferAugment(AugmentId, *Row);
+}

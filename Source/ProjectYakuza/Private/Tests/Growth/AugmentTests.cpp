@@ -210,4 +210,238 @@ bool FAugmentInsufficientPoolTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+// 증강 후보 보관 및 재추첨 방지 자동화 테스트.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentOfferPersistenceTest,"ProjectYakuza.Growth.Augment.OfferPersistence",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentOfferPersistenceTest::RunTest(const FString& Parameters)
+{
+    // 실제 게임에서 사용하는 증강 데이터테이블을 로드한다.
+    UDataTable* AugmentTable = LoadObject<UDataTable>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/DT_Augment.DT_Augment"));
+
+    UCurveTable* RateTable = LoadObject<UCurveTable>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/CT_AugmentRate.CT_AugmentRate"));
+
+    // 필수 데이터 로드 여부를 확인한다.
+    if (!TestNotNull(TEXT("AugmentTable loaded"), AugmentTable))
+    {
+        return false;
+    }
+
+    if (!TestNotNull(TEXT("AugmentRateTable loaded"), RateTable))
+    {
+        return false;
+    }
+
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 기존 추첨 테스트와 동일한 환경을 구성한다.
+    Growth->AugmentTable = AugmentTable;
+    Growth->AugmentRateTable = RateTable;
+    Growth->Level = 24;
+    Growth->AugmentRandom.Initialize(12345);
+
+    TArray<FName> Offers;
+    
+    // 1. 선택권이 없는 상태에서는 후보를 생성할 수 없어야 한다.
+    Growth->PendingChoices = 0;
+
+    // 이전 결과가 정상적으로 초기화되는지도 함께 검증한다.
+    Offers.Add(TEXT("PreviousOffer"));
+
+    TestFalse(TEXT("Cannot request offers without pending choices"),Growth->TryGetOffers(Offers));
+
+    TestEqual(TEXT("Output must be empty without pending choices"),Offers.Num(),0);
+
+    TestEqual(TEXT("No offers must be cached"),Growth->CurrentOffers.Num(),0);
+    
+    // 2. 레벨업으로 선택권을 획득한 상태를 구성한다.
+    Growth->PendingChoices = 1;
+
+    TArray<FName> FirstOffers;
+
+    // 최초 요청 시 새로운 후보가 생성되어야 한다.
+    if (!TestTrue(TEXT("First offer request must succeed"),Growth->TryGetOffers(FirstOffers)))
+    {
+        return false;
+    }
+
+    // 정상적인 후보 3개가 생성되었는지 확인한다.
+    if (!TestEqual(TEXT("First offer count"),FirstOffers.Num(),3))
+    {
+        return false;
+    }
+
+    // 반환된 후보와 컴포넌트 내부에 보관된 후보가
+    // 내용과 순서까지 동일한지 검증한다.
+    TestTrue(TEXT("Cached offers must match returned offers"),Growth->CurrentOffers == FirstOffers);
+
+    // 최초 추첨이 완료된 직후의 난수 상태를 저장한다.
+    const int32 SeedAfterFirstRoll = Growth->AugmentRandom.GetCurrentSeed();
+    
+    // 3. 선택창을 반복해서 열고 닫는 상황을 가정한다.
+    constexpr int32 RequestCount = 100;
+
+    int32 FailedRequests = 0;
+    int32 ChangedOffers = 0;
+    int32 RandomChanges = 0;
+
+    for (int32 Index = 0; Index < RequestCount; ++Index)
+    {
+        TArray<FName> RepeatedOffers;
+
+        // 기존 후보가 정상적으로 반환되어야 한다.
+        if (!Growth->TryGetOffers(RepeatedOffers))
+        {
+            ++FailedRequests;
+            continue;
+        }
+
+        // 후보의 종류와 표시 순서가 모두 유지되어야 한다.
+        if (RepeatedOffers != FirstOffers)
+        {
+            ++ChangedOffers;
+        }
+
+        // 기존 후보를 조회할 때는 난수를 소비하지 않아야 한다.
+        if (Growth->AugmentRandom.GetCurrentSeed() != SeedAfterFirstRoll)
+        {
+            ++RandomChanges;
+        }
+    }
+
+    // 반복 요청 결과를 기록한다.
+    AddInfo(FString::Printf(TEXT("[OfferPersistence] Requests=%d | Failed=%d | Changed=%d | RandomChanges=%d"),
+        RequestCount,FailedRequests,ChangedOffers,RandomChanges));
+
+    TestEqual(TEXT("All repeated requests must succeed"),FailedRequests,0);
+
+    TestEqual(TEXT("Offers must remain unchanged"),ChangedOffers,0);
+
+    TestEqual(TEXT("Random state must remain unchanged"),RandomChanges,0);
+
+    // 후보 조회만으로 선택권이 소모되면 안 된다.
+    TestEqual(TEXT("Pending choices must remain unchanged"),Growth->GetPendingChoices(),1);
+
+    return !HasAnyErrors();
+}
+
+// 증강 선택 유효성 검증 자동화 테스트.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FAugmentSelectionValidationTest,
+    "ProjectYakuza.Growth.Augment.SelectionValidation",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
+{
+    // 실제 플레이어와 독립적인 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 선택 후보와 미선택 후보를 구분하기 위한 임시 테이블.
+    TStrongObjectPtr<UDataTable> TestTable(NewObject<UDataTable>());
+
+    if (!TestNotNull(TEXT("Test table created"), TestTable.Get()))
+    {
+        return false;
+    }
+
+    TestTable->RowStruct = FAugmentRow::StaticStruct();
+
+    // 일반 추첨 조건을 만족하는 증강 데이터를 구성한다.
+    FAugmentRow TestRow;
+    TestRow.Kind = EAugmentKind::Passive;
+    TestRow.Grade = EAugmentGrade::Bronze;
+    TestRow.Source = EAugmentSource::Normal;
+    TestRow.Weight = 100.0f;
+    TestRow.MaxRank = 5;
+
+    const FName IdA(TEXT("TestAugmentA"));
+    const FName IdB(TEXT("TestAugmentB"));
+    const FName IdC(TEXT("TestAugmentC"));
+    const FName IdD(TEXT("TestAugmentD"));
+
+    TestTable->AddRow(IdA, TestRow);
+    TestTable->AddRow(IdB, TestRow);
+    TestTable->AddRow(IdC, TestRow);
+    TestTable->AddRow(IdD, TestRow);
+
+    Growth->AugmentTable = TestTable.Get();
+    
+    // 1. 선택권은 있지만 후보가 생성되지 않은 상태.
+    Growth->PendingChoices = 1;
+
+    TestFalse(TEXT("Cannot select before offers are generated"),Growth->CanSelectAugment(IdA));
+
+    // 2. 후보는 생성되었지만 선택권이 없는 상태.
+    Growth->CurrentOffers = {IdA, IdB, IdC};
+    Growth->PendingChoices = 0;
+
+    TestFalse(TEXT("Cannot select without pending choices"),Growth->CanSelectAugment(IdA));
+
+    // 3. 정상적인 선택 환경 구성.
+    Growth->PendingChoices = 1;
+
+    TestTrue(TEXT("Offered augment A must be selectable"),Growth->CanSelectAugment(IdA));
+
+    TestTrue(TEXT("Offered augment B must be selectable"),Growth->CanSelectAugment(IdB));
+
+    TestTrue(TEXT("Offered augment C must be selectable"),Growth->CanSelectAugment(IdC));
+    
+    // 4. 유효하지 않은 ID 선택 차단.
+    TestFalse(TEXT("Cannot select an empty ID"),Growth->CanSelectAugment(NAME_None));
+
+    // 5. 데이터테이블에는 존재하지만
+    // 현재 선택창에 등장하지 않은 증강 선택 차단.
+    TestFalse(TEXT("Cannot select an unoffered augment"),Growth->CanSelectAugment(IdD));
+
+    // 6. 후보 생성 이후 원본 데이터가 삭제된 상황을 가정한다.
+    TestTable->RemoveRow(IdC);
+
+    TestFalse(TEXT("Cannot select a missing data table row"),Growth->CanSelectAugment(IdC));
+
+    // 이후 검증을 위해 삭제한 데이터를 복원한다.
+    TestTable->AddRow(IdC, TestRow);
+    
+    // 7. 최대 강화 직전에는 추가 획득이 가능해야 한다.
+    Growth->AugmentRanks.Add(IdA, 4);
+
+    TestTrue(
+        TEXT("Rank 4 augment must be selectable"),
+        Growth->CanSelectAugment(IdA));
+
+    // 8. 최대 강화 단계에 도달하면 추가 획득을 차단한다.
+    Growth->AugmentRanks.Add(IdA, 5);
+
+    TestFalse(TEXT("Max rank augment must not be selectable"),Growth->CanSelectAugment(IdA));
+
+    // 9. 선택 가능 여부를 검사하는 과정에서
+    // 선택권 및 강화 단계가 변경되지 않아야 한다.
+    TestEqual(TEXT("Validation must not consume pending choices"),Growth->GetPendingChoices(),1);
+
+    TestEqual(TEXT("Validation must not change augment rank"),Growth->GetAugmentRank(IdA),5);
+
+    // 후보 목록이 그대로 유지되는지 확인한다.
+    const TArray<FName> ExpectedOffers = {IdA, IdB, IdC};
+
+    TestTrue(TEXT("Validation must not change current offers"),Growth->CurrentOffers == ExpectedOffers);
+
+    AddInfo(FString::Printf(TEXT("[SelectionValidation] PendingChoices=%d | CurrentOffers=%d | RankA=%d"),
+        Growth->GetPendingChoices(),Growth->CurrentOffers.Num(),Growth->GetAugmentRank(IdA)));
+
+    return !HasAnyErrors();
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
