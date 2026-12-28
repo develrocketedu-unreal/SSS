@@ -83,10 +83,7 @@ private:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UTargetingComponent> TargetingComponent;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Combat|Rotation", meta = (ClampMin = "1.0"))
-	float CombatRotationSpeed = 720.0f;
-
-	void UpdateCombatRotation(float DeltaSeconds);
+	void UpdateCombatRotation();
 	void EnterCombatRotation();
 	void RestoreMovementRotation();
 
