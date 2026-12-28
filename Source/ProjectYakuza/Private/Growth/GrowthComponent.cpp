@@ -365,9 +365,28 @@ bool UGrowthComponent::CanOfferFallback(FName AugmentId,const FAugmentRow& Row) 
 
 	case ERewardType::Currency:
 		{
-			// TODO: 재화 정산 시스템 연동 후 지급 가능 여부를 검사한다.
-			// 현재는 지급 경로가 없으므로 후보에서 제외한다.
-			return false;
+			// 재화 보상에는 GameplayEffect와 수치 전달 태그를 사용하지 않는다.
+			if (Row.EffectClass || Row.MagnitudeTag.IsValid())
+			{
+				return false;
+			}
+
+			// 재화 보상은 강화 단계가 없으므로 1단계 지급량을 조회한다.
+			float Amount = 0.0f;
+			const FRealCurve* EvaluatedCurve = nullptr;
+
+			const bool bEvaluated = Row.Magnitude.EvaluateCurveAtLevel(Amount,EvaluatedCurve,1.0f,
+				TEXT("UGrowthComponent::CanOfferFallback"));
+
+			// 지급할 수 없는 재화 보상을 후보에서 제외한다.
+			if (!bEvaluated || !FMath::IsFinite(Amount) || Amount <= 0.0f || Amount != FMath::FloorToFloat(Amount) ||
+				Amount >= static_cast<float>(MAX_int64))
+			{
+				return false;
+			}
+
+			// 현재 누적 재화에 지급량을 더할 수 있는지 검사한다.
+			return RewardCurrency <= MAX_int64 - static_cast<int64>(Amount);
 		}
 
 	default:
@@ -825,21 +844,11 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 
 bool UGrowthComponent::ApplyReward(FName AugmentId, const FAugmentRow& Row)
 {
-    // 대체 보상 후보의 기본 조건과 지급 방식을 검사한다.
-    if (!CanOfferFallback(AugmentId, Row) || Row.RewardType != ERewardType::Effect)
-    {
-        return false;
-    }
-
-    // 캐릭터가 보유한 기존 AbilitySystemComponent를 사용한다.
-    UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
-
-    if (!IsValid(ASC))
-    {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] AbilitySystemComponent not found."));
-
-        return false;
-    }
+	// 지급 가능한 대체 보상인지 검사한다.
+	if (!CanOfferFallback(AugmentId, Row))
+	{
+		return false;
+	}
 
     // 대체 보상은 강화 단계가 없으므로 항상 1단계 수치를 조회한다.
     float Magnitude = 0.0f;
@@ -855,6 +864,28 @@ bool UGrowthComponent::ApplyReward(FName AugmentId, const FAugmentRow& Row)
 
         return false;
     }
+
+	// 재화 보상은 이번 게임의 정산 예정 재화에 직접 누적한다.
+	if (Row.RewardType == ERewardType::Currency)
+	{
+		return ApplyCurrencyReward(AugmentId, Magnitude);
+	}
+
+	// 현재 지원하지 않는 지급 방식은 처리하지 않는다.
+	if (Row.RewardType != ERewardType::Effect)
+	{
+		return false;
+	}
+
+	// GameplayEffect 기반 보상에 필요한 기존 ASC를 조회한다.
+	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+	if (!IsValid(ASC))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] AbilitySystemComponent not found."));
+
+		return false;
+	}
 
     // 현재 대체 보상은 단일 Modifier를 사용하는 GE로 구성한다.
     const UGameplayEffect* EffectCDO = Row.EffectClass.GetDefaultObject();
@@ -943,6 +974,46 @@ bool UGrowthComponent::ApplyReward(FName AugmentId, const FAugmentRow& Row)
     UE_LOG(LogTemp, Log,TEXT("[Growth] Reward applied: %s | Magnitude=%.2f"),*AugmentId.ToString(), Magnitude);
 
     return true;
+}
+
+bool UGrowthComponent::ApplyCurrencyReward(FName AugmentId, float Magnitude)
+{
+	// 재화 지급량은 유한한 양의 정수만 허용한다.
+	// CSV 또는 CurveTable의 잘못된 데이터에 의한 지급을 방지한다.
+	if (!FMath::IsFinite(Magnitude) || Magnitude <= 0.0f || Magnitude != FMath::FloorToFloat(Magnitude))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid currency amount: %s | Amount=%.2f"),*AugmentId.ToString(), Magnitude);
+
+		return false;
+	}
+
+	// float에서 int64로 변환할 수 있는 범위인지 검사한다.
+	if (Magnitude >= static_cast<float>(MAX_int64))
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Currency amount exceeds int64 range: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 지급량 검증이 완료된 이후 정수형으로 변환한다.
+	const int64 Amount = static_cast<int64>(Magnitude);
+
+	// 반복 획득으로 누적 재화가 정수 표현 범위를 초과하는 것을 방지한다.
+	if (RewardCurrency > MAX_int64 - Amount)
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Currency overflow prevented: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 이번 게임에서 획득한 대체 보상 재화에 누적한다.
+	// 영구 재화 반영은 결과 정산 시스템에서 담당한다.
+	RewardCurrency += Amount;
+
+	UE_LOG(LogTemp, Log,TEXT("[Growth] Currency reward applied: %s | Amount=%lld | Total=%lld"),*AugmentId.ToString(),
+		static_cast<long long>(Amount),static_cast<long long>(RewardCurrency));
+
+	return true;
 }
 
 bool UGrowthComponent::TrySelectAugment(FName AugmentId)

@@ -49,6 +49,18 @@ public:
 	int32 GetPendingChoices() const { return PendingChoices; }
 
 	/**
+	 * 이번 게임에서 대체 보상으로 획득한 재화를 반환한다.
+	 * 결과 정산 시스템은 캐릭터가 제거되기 전에 이 값을 조회한다.
+	 *
+	 * @return 현재 누적된 대체 보상 재화
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Reward")
+	int64 GetRewardCurrency() const
+	{
+		return RewardCurrency;
+	}
+
+	/**
 	 * 지정된 레벨의 등급별 가중치를 기반으로 증강 등급을 추첨한다.
 	 *
 	 * @param InLevel 추첨 기준 레벨
@@ -146,6 +158,10 @@ private:
 
 	// 등급 가중치가 0인 경우의 대체 보상 처리 검증.
 	friend class FAugmentZeroWeightFallbackTest;
+
+	// 재화 지급 및 정수 오버플로 경계값 검증.
+	friend class FAugmentCurrencyRewardTest;
+
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -200,6 +216,12 @@ private:
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 PendingChoices = 0;
 
+	// 이번 게임에서 대체 보상으로 획득한 정산 예정 재화.
+	// 게임 종료 시 결과 정산 시스템에서 조회하여 영구 재화에 반영한다.
+	// 캐릭터의 일반 능력치 및 영구 프로필 잔액과 분리하여 관리한다.
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Reward")
+	int64 RewardCurrency = 0;
+
 	/**
 	 * 일반 증강 추첨 후보에 포함할 수 있는지 판정한다.
 	 *
@@ -248,6 +270,15 @@ private:
 	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
 	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.
 	bool ApplyReward(FName AugmentId, const FAugmentRow& Row);
+
+	/**
+	 * 재화 보상의 지급량을 검사하고 이번 게임의 획득 재화에 누적한다.
+	 *
+	 * @param AugmentId 선택한 보상의 식별자
+	 * @param Magnitude CurveTable에서 조회한 재화 지급량
+	 * @return 재화 누적 성공 여부
+	 */
+	bool ApplyCurrencyReward(FName AugmentId, float Magnitude);
 
 	/**
 	 * 내부 등급 추첨 결과.

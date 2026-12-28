@@ -764,4 +764,82 @@ bool FAugmentZeroWeightFallbackTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FAugmentCurrencyRewardTest,
+    "ProjectYakuza.Growth.Augment.CurrencyReward",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentCurrencyRewardTest::RunTest(const FString& Parameters)
+{
+    // 실제 캐릭터 및 외부 데이터 에셋에 의존하지 않는
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 테스트 전용 재화 보상 데이터를 구성한다.
+    const FName Id(TEXT("Salvage"));
+
+    FAugmentRow Row;
+
+    Row.Kind = EAugmentKind::Reward;
+    Row.Source = EAugmentSource::Fallback;
+    Row.RewardType = ERewardType::Currency;
+    Row.MaxRank = 1;
+    Row.Magnitude.Value = 100.0f;
+
+    // Case 1. 초기 재화가 0인지 검사한다.
+    TestEqual(TEXT("Initial currency must be zero"),Growth->GetRewardCurrency(), int64(0));
+
+    // Case 2. 동일한 재화 보상을 반복 획득해도
+    // 정상적으로 지급되고 누적되는지 검사한다.
+    for (int32 Index = 1; Index <= 6; ++Index)
+    {
+        TestTrue(TEXT("Currency reward must succeed"),Growth->ApplyReward(Id, Row));
+
+        TestEqual(TEXT("Currency must accumulate"),Growth->GetRewardCurrency(), int64(Index) * 100);
+    }
+
+    AddInfo(FString::Printf(TEXT("[CurrencyReward] Repeated=6 | Total=%lld"),static_cast<long long>(Growth->GetRewardCurrency())));
+
+    // Case 3. 0, 음수, 소수점 지급량을 거부하고
+    // 기존 누적 재화가 유지되는지 검사한다.
+    for (float InvalidAmount : {0.0f, -1.0f, 1.5f})
+    {
+        Row.Magnitude.Value = InvalidAmount;
+
+        TestFalse(TEXT("Invalid currency offer must be rejected"),Growth->CanOfferFallback(Id, Row));
+
+        TestFalse(TEXT("Invalid currency payment must fail"),Growth->ApplyReward(Id, Row));
+
+        TestEqual(TEXT("Invalid payment must preserve currency"),Growth->GetRewardCurrency(), int64(600));
+    }
+
+    AddInfo(TEXT("[CurrencyReward] Invalid amounts rejected"));
+
+    // Case 4. int64의 최댓값에 정확히 도달하는 지급은 허용한다.
+    Row.Magnitude.Value = 100.0f;
+
+    Growth->RewardCurrency = MAX_int64 - 100;
+
+    TestTrue(TEXT("Exact maximum currency must be allowed"),Growth->ApplyReward(Id, Row));
+
+    TestEqual(TEXT("Currency must reach int64 maximum"),Growth->GetRewardCurrency(), int64(MAX_int64));
+
+    // Case 5. 최댓값을 초과하는 추가 지급을 거부한다.
+    TestFalse(TEXT("Overflow offer must be rejected"),Growth->CanOfferFallback(Id, Row));
+
+    TestFalse(TEXT("Currency overflow must be prevented"),Growth->ApplyReward(Id, Row));
+
+    TestEqual(TEXT("Overflow must preserve existing currency"),Growth->GetRewardCurrency(), int64(MAX_int64));
+
+    AddInfo(TEXT("[CurrencyReward] Overflow prevention verified"));
+
+    return !HasAnyErrors();
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS
