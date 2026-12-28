@@ -136,7 +136,17 @@ void AEnemyCharacter::HandleDeath()
 	//서버 권한에서 사망 보상 이벤트를 한번만 실행
 	if (HasAuthority())
 	{
-		OnDeath();
+		// 보상 BP가 액터를 삭제할 수 있어 사망을 먼저 알린다.
+		EnemyDeath.Broadcast(this);
+		if (IsValid(this))
+		{
+			OnDeath();
+		}
+	}
+
+	if (!IsValid(this))
+	{
+		return;
 	}
 
 	UE_LOG(
