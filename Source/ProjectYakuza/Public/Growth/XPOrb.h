@@ -30,6 +30,21 @@ public:
 	 */
 	bool Initialize(int32 InXPAmount);
 
+	/**
+	 * 지정된 위치에 경험치 오브를 생성한다.
+	 *
+	 * 생성 직후 플레이어와 접촉하는 경우에도 올바른 경험치가
+	 * 지급되도록 BeginPlay 이전에 경험치량을 초기화한다.
+	 *
+	 * @param World 오브를 생성할 월드
+	 * @param OrbClass 생성할 경험치 오브 클래스
+	 * @param Location 오브 생성 위치
+	 * @param InXPAmount 획득 시 지급할 경험치량
+	 * @param OutOrb 생성 후 남아 있는 오브를 반환받을 선택적 인자
+	 * @return 오브 생성 및 초기화 성공 여부
+	 */
+	static bool TrySpawn(UWorld* World,TSubclassOf<AXPOrb> OrbClass,const FVector& Location,int32 InXPAmount,AXPOrb** OutOrb = nullptr);
+
 protected:
 	virtual void BeginPlay() override;
 

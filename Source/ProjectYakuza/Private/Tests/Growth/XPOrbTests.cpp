@@ -12,6 +12,8 @@
 #include "GameFramework/WorldSettings.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SphereComponent.h"
+#include "EngineUtils.h"
+#include <limits>
 
 namespace XPOrbTest
 {
@@ -159,38 +161,54 @@ namespace XPOrbTest
     }
 
     /**
-     * 지정된 위치와 경험치량을 가진 오브를 생성한다.
-     * 실제 드롭 시스템에서 사용할 지연 생성 순서를 재현한다.
+     * 테스트에 사용할 경험치 오브를 생성한다.
+     *
+     * 실제 게임과 동일한 생성 경로를 사용하여
+     * 오브 생성 및 초기화 과정의 정상 동작을 검증한다.
      */
     static AXPOrb* SpawnOrb(UWorld* World,const FVector& Location,int32 XPAmount)
     {
+        // 생성 이후에도 존재하는 오브를 테스트에서 검사하기 위한 참조
+        AXPOrb* Orb = nullptr;
+
+        // 실제 게임에서 사용하는 경험치 오브 생성 함수를 호출한다.
+        const bool bSpawned = AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),Location,XPAmount,&Orb);
+
+        // 생성 또는 초기화에 실패하면 유효한 오브를 반환하지 않는다.
+        if (!bSpawned)
+        {
+            return nullptr;
+        }
+
+        // 생성 직후 획득된 경우에는 nullptr이 반환될 수 있다.
+        return Orb;
+    }
+    /**
+     * 테스트 월드에 존재하는 유효한 경험치 오브의 개수를 반환한다.
+     *
+     * 잘못된 생성 요청이나 즉시 획득 이후
+     * 불필요한 오브가 월드에 남아 있는지 검증하는 데 사용한다.
+     */
+    static int32 CountOrbs(UWorld* World)
+    {
         if (!World)
         {
-            return nullptr;
+            return 0;
         }
 
-        const FTransform SpawnTransform(FRotator::ZeroRotator,Location);
+        int32 Count = 0;
 
-        // BeginPlay 이전 획득 대상 경험치량을 지정하기 위해 지연 생성한다.
-        AXPOrb* Orb = World->SpawnActorDeferred<AXPOrb>(AXPOrb::StaticClass(),SpawnTransform,nullptr,nullptr,
-            ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-
-        if (!IsValid(Orb))
+        // 현재 테스트 월드에 존재하는 경험치 오브만 순회한다.
+        for (TActorIterator<AXPOrb> It(World); It; ++It)
         {
-            return nullptr;
+            // 이미 제거 처리된 오브는 개수에서 제외한다.
+            if (IsValid(*It))
+            {
+                ++Count;
+            }
         }
 
-        // 유효하지 않은 경험치량이면 오브를 안전히 제거한다.
-        if (!Orb->Initialize(XPAmount))
-        {
-            Orb->Destroy();
-            return nullptr;
-        }
-
-        // 초기화가 완료된 오브의 생성 절차를 마무리한다.
-        Orb->FinishSpawning(SpawnTransform);
-
-        return Orb;
+        return Count;
     }
 }
 
@@ -665,6 +683,207 @@ bool FXPOrbNonPlayerTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("플레이어 획득 후 오브 제거"), IsValid(Orb));
 
     AddInfo(FString::Printf(TEXT("[XPOrb NonPlayer] BeforeXP=%d | AfterEnemyXP=%d | AfterPlayerXP=%d"),BeforeXP, AfterEnemyXP, Growth->GetXP()));
+
+    return true;
+}
+
+/**
+ * 잘못된 경험치 오브 생성 요청을 차단하는지 검증한다.
+ *
+ * 생성 실패 시 출력 참조가 초기화되고
+ * 테스트 월드에 불필요한 오브가 남지 않아야 한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbInvalidSpawnTest,"ProjectYakuza.Growth.XPOrb.InvalidSpawn",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FXPOrbInvalidSpawnTest::RunTest(const FString& Parameters)
+{
+    // 다른 테스트와 독립된 월드를 생성한다.
+    UWorld* World = XPOrbTest::CreateTestWorld();
+
+    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
+    {
+        return false;
+    }
+
+    ON_SCOPE_EXIT
+    {
+        XPOrbTest::DestroyTestWorld(World);
+    };
+
+    const FVector OrbLocation(0.f, 0.f, 100.f);
+
+    constexpr int32 XPAmount = 50;
+
+    // 정상적인 생성 요청을 먼저 수행한다.
+    // 이후 생성 실패 시 기존 출력 참조가 초기화되는지 확인한다.
+    AXPOrb* InitialOrb = nullptr;
+
+    const bool bInitialSpawned = AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),OrbLocation,XPAmount,&InitialOrb);
+
+    if (!TestTrue(TEXT("정상적인 오브 생성 성공"), bInitialSpawned))
+    {
+        return false;
+    }
+
+    if (!TestTrue(TEXT("생성된 오브 유효성 확인"), IsValid(InitialOrb)))
+    {
+        return false;
+    }
+
+    // 잘못된 생성 요청 이전의 오브 개수를 기록한다.
+    const int32 BeforeCount = XPOrbTest::CountOrbs(World);
+
+    TestEqual(TEXT("초기 오브 개수 확인"), BeforeCount, 1);
+
+    // 기존 오브 참조가 생성 실패 이후에도 남아 있는지 검증한다.
+    AXPOrb* OutOrb = InitialOrb;
+
+    // 1. 유효하지 않은 월드 전달
+    TestFalse(TEXT("유효하지 않은 월드 생성 차단"),AXPOrb::TrySpawn(nullptr,AXPOrb::StaticClass(),OrbLocation,XPAmount,&OutOrb));
+
+    TestNull(TEXT("월드 오류 시 출력 참조 초기화"), OutOrb);
+
+    // 2. 오브 클래스 미지정
+    OutOrb = InitialOrb;
+
+    TestFalse(TEXT("오브 클래스 미지정 시 생성 차단"),AXPOrb::TrySpawn(World,nullptr,OrbLocation,XPAmount,&OutOrb));
+
+    TestNull(TEXT("클래스 오류 시 출력 참조 초기화"), OutOrb);
+
+    // 3. 경험치가 0인 오브 생성 요청
+    OutOrb = InitialOrb;
+
+    TestFalse(TEXT("경험치 0 생성 차단"),AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),OrbLocation,0,&OutOrb));
+
+    TestNull(TEXT("경험치 0 요청 시 출력 참조 초기화"), OutOrb);
+
+    // 4. 음수 경험치 오브 생성 요청
+    OutOrb = InitialOrb;
+
+    TestFalse(TEXT("음수 경험치 생성 차단"),AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),OrbLocation,-10,&OutOrb));
+
+    TestNull(TEXT("음수 경험치 요청 시 출력 참조 초기화"), OutOrb);
+
+    // 5. 비정상적인 좌표를 가진 오브 생성 요청
+    FVector InvalidLocation = OrbLocation;
+
+    // 정상 좌표의 X값을 NaN으로 변경한다.
+    InvalidLocation.X = std::numeric_limits<double>::quiet_NaN();
+
+    OutOrb = InitialOrb;
+
+    TestFalse(TEXT("비정상 좌표 생성 차단"),AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),InvalidLocation,XPAmount,&OutOrb));
+
+    TestNull(TEXT("비정상 좌표 요청 시 출력 참조 초기화"), OutOrb);
+
+    // 잘못된 생성 요청으로 기존 오브가 제거되면 안 된다.
+    TestTrue(TEXT("기존 오브 유지"), IsValid(InitialOrb));
+
+    // 생성 실패 이후 불필요한 오브가 남아 있는지 확인한다.
+    const int32 AfterCount = XPOrbTest::CountOrbs(World);
+
+    TestEqual(TEXT("생성 실패 이후 오브 개수 유지"),AfterCount, BeforeCount);
+
+    AddInfo(FString::Printf(TEXT("[XPOrb InvalidSpawn] InvalidRequests=5 | BeforeCount=%d | AfterCount=%d"),BeforeCount, AfterCount));
+
+    return true;
+}
+
+/**
+ * 경험치 오브가 플레이어의 획득 범위 안에 생성되는 상황을 검증한다.
+ *
+ * 별도의 이동이나 추가 충돌 이벤트가 없어도
+ * 생성 시 설정한 경험치가 정확히 한 번 지급되어야 한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FXPOrbImmediateCollectionTest,"ProjectYakuza.Growth.XPOrb.ImmediateCollection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FXPOrbImmediateCollectionTest::RunTest(const FString& Parameters)
+{
+    // 즉시 획득 상황을 검증하기 위한 독립 월드를 생성한다.
+    UWorld* World = XPOrbTest::CreateTestWorld();
+
+    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
+    {
+        return false;
+    }
+
+    ON_SCOPE_EXIT
+    {
+        XPOrbTest::DestroyTestWorld(World);
+    };
+
+    const FVector PlayerLocation(0.f, 0.f, 100.f);
+
+    // 오브의 기본 지급량과 다른 값을 사용하여
+    // 생성 전에 지정한 경험치량이 적용되는지 검증한다.
+    constexpr int32 XPAmount = 50;
+
+    // 실제 성장 컴포넌트를 가진 플레이어를 먼저 생성한다.
+    AProjectYakuzaCharacter* Player = XPOrbTest::SpawnPlayer(World, PlayerLocation);
+
+    if (!TestNotNull(TEXT("플레이어 생성"), Player))
+    {
+        return false;
+    }
+
+    if (!TestTrue(TEXT("플레이어 조종 상태 확인"),Player->IsPlayerControlled()))
+    {
+        return false;
+    }
+
+    // 플레이어가 보유한 성장 컴포넌트를 조회한다.
+    UGrowthComponent* Growth = Player->FindComponentByClass<UGrowthComponent>();
+
+    if (!TestNotNull(TEXT("성장 컴포넌트 조회"), Growth))
+    {
+        return false;
+    }
+
+    // 오브 생성 이전의 성장 상태를 기록한다.
+    const int32 BeforeXP = Growth->GetXP();
+    const int32 BeforeLevel = Growth->GetLevel();
+
+    // 레벨업에 따른 경험치 차감을 검증 범위에서 제외한다.
+    if (!TestTrue(TEXT("레벨업 미발생 조건 확인"),BeforeXP + XPAmount < Growth->GetRequiredXP()))
+    {
+        return false;
+    }
+
+    // 테스트 시작 시 월드에 다른 경험치 오브가 없는지 확인한다.
+    const int32 BeforeCount = XPOrbTest::CountOrbs(World);
+
+    if (!TestEqual(TEXT("초기 오브 개수 확인"), BeforeCount, 0))
+    {
+        return false;
+    }
+
+    AXPOrb* Orb = nullptr;
+
+    // 플레이어와 동일한 위치에 경험치 오브를 생성한다.
+    // 별도의 이동이나 UpdateOverlaps 호출은 수행하지 않는다.
+    const bool bSpawned = AXPOrb::TrySpawn(World,AXPOrb::StaticClass(),Player->GetActorLocation(),XPAmount,&Orb);
+
+    // 생성 직후 획득되어 제거되더라도 생성은 성공해야 한다.
+    TestTrue(TEXT("즉시 획득 상황에서 생성 성공"), bSpawned);
+
+    // 지정한 경험치가 정확히 한 번 지급되어야 한다.
+    TestEqual(TEXT("생성 직후 경험치 지급"),Growth->GetXP(), BeforeXP + XPAmount);
+
+    // 이번 획득으로 레벨은 변경되지 않아야 한다.
+    TestEqual(TEXT("즉시 획득 이후 레벨 유지"),Growth->GetLevel(), BeforeLevel);
+
+    // 이미 획득되어 제거된 오브를 외부에 반환하면 안 된다.
+    TestNull(TEXT("즉시 획득 이후 출력 참조 초기화"), Orb);
+
+    // 획득이 완료된 오브가 월드에 남아 있지 않아야 한다.
+    const int32 AfterCount = XPOrbTest::CountOrbs(World);
+
+    TestEqual(TEXT("즉시 획득 이후 오브 제거"),AfterCount, BeforeCount);
+
+    AddInfo(FString::Printf(TEXT("[XPOrb ImmediateCollection] Spawned=%s | BeforeXP=%d | AfterXP=%d | RemainingOrbs=%d"),
+        bSpawned ? TEXT("True") : TEXT("False"),BeforeXP,Growth->GetXP(),AfterCount));
 
     return true;
 }

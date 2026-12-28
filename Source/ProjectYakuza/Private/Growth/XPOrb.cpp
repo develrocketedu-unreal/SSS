@@ -7,6 +7,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Growth/GrowthComponent.h"
 #include "Character/ProjectYakuzaCharacter.h"
+#include "Engine/World.h"
 
 AXPOrb::AXPOrb()
 {
@@ -67,6 +68,71 @@ bool AXPOrb::Initialize(int32 InXPAmount)
 
 	// BeginPlay에서 즉시 획득되더라도 지정된 경험치량을 지급한다.
 	XPAmount = InXPAmount;
+
+	return true;
+}
+
+bool AXPOrb::TrySpawn(UWorld* World,TSubclassOf<AXPOrb> OrbClass,const FVector& Location,int32 InXPAmount,AXPOrb** OutOrb)
+{
+	// 생성 실패 시 이전 오브 참조가 남지 않도록 초기화한다.
+	if (OutOrb)
+	{
+		*OutOrb = nullptr;
+	}
+
+	// 오브를 생성할 월드와 클래스의 유효성을 검사한다.
+	if (!IsValid(World) || !IsValid(OrbClass.Get()))
+	{
+		return false;
+	}
+
+	// 추상 클래스는 실제 액터로 생성할 수 없다.
+	if (OrbClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		return false;
+	}
+
+	// 잘못된 경험치량으로 불필요한 액터가 생성되는 것을 방지한다.
+	if (InXPAmount <= 0)
+	{
+		return false;
+	}
+
+	// 유효하지 않은 위치에 오브가 생성되는 것을 방지한다.
+	if (Location.ContainsNaN())
+	{
+		return false;
+	}
+
+	const FTransform SpawnTransform(FRotator::ZeroRotator,Location);
+
+	// BeginPlay 이전에 경험치량을 설정하기 위해 지연 생성한다.
+	AXPOrb* Orb = World->SpawnActorDeferred<AXPOrb>(OrbClass,SpawnTransform,nullptr,nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+
+	// 액터 생성에 실패한 경우 초기화를 진행하지 않는다.
+	if (!IsValid(Orb))
+	{
+		return false;
+	}
+
+	// 생성 직후 획득되더라도 올바른 경험치가 지급되도록 초기화한다.
+	if (!Orb->Initialize(InXPAmount))
+	{
+		// 초기화에 실패한 오브가 월드에 남지 않도록 제거한다.
+		Orb->Destroy();
+
+		return false;
+	}
+
+	// 오브 생성 절차를 완료한다.
+	// BeginPlay에서 플레이어가 즉시 획득할 수 있다.
+	Orb->FinishSpawning(SpawnTransform);
+
+	// 생성 이후에도 존재하는 오브만 호출자에게 전달한다.
+	if (OutOrb && IsValid(Orb))
+	{
+		*OutOrb = Orb;
+	}
 
 	return true;
 }
