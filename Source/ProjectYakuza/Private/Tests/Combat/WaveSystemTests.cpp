@@ -49,6 +49,21 @@ bool FWaveDataTest::RunTest(const FString& Parameters)
 	Data->Waves.Add(Second);
 	TestFalse(TEXT("Duplicate start"), Data->GetValidationError().IsEmpty());
 	Data->Waves.Last().StartTime = 30.f;
+	TestEqual(TEXT("Unconfigured multiplier"), Data->GetSpawnScaling(0, 15.).HealthMultiplier, 1.f);
+	FEnemyStatScaling& Scaling = Data->Waves.Last().StatScaling;
+	Scaling.HealthMultiplier = 0.f;
+	TestFalse(TEXT("Reject zero health"), Data->GetValidationError().IsEmpty());
+	Scaling.HealthMultiplier = 2.f;
+	Scaling.AttackPowerMultiplier = std::numeric_limits<float>::quiet_NaN();
+	TestFalse(TEXT("Reject NaN power"), Data->GetValidationError().IsEmpty());
+	Scaling.AttackPowerMultiplier = -1.f;
+	TestFalse(TEXT("Reject negative power"), Data->GetValidationError().IsEmpty());
+	Scaling.AttackPowerMultiplier = 1.5f;
+	TestEqual(TEXT("Start power"), Data->GetSpawnScaling(0, 0.).AttackPowerMultiplier, 1.f);
+	TestEqual(TEXT("Halfway health"), Data->GetSpawnScaling(0, 15.).HealthMultiplier, 1.5f);
+	TestEqual(TEXT("Halfway power"), Data->GetSpawnScaling(0, 15.).AttackPowerMultiplier, 1.25f);
+	TestEqual(TEXT("At boundary"), Data->GetSpawnScaling(0, 30.).HealthMultiplier, 2.f);
+	TestEqual(TEXT("Last wave stays constant"), Data->GetSpawnScaling(1, 500.).AttackPowerMultiplier, 1.5f);
 	TestEqual(TEXT("New wave only"), WaveSpawn::Accumulate(Data->Waves.Last(), 0., 6., 30.125, 4.), 3.75);
 	// 종료 시각에는 최종 보스만 배치할 수 있다.
 	FBossSpawnEvent& Boss = Data->BossEvents.AddDefaulted_GetRef();

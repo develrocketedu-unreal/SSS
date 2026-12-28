@@ -30,6 +30,22 @@ int32 FWaveDefinition::SelectEntry(double Roll) const
 	return Last;
 }
 
+FEnemyStatScaling UStageWaveData::GetSpawnScaling(int32 WaveIndex, double Elapsed) const
+{
+	const FWaveDefinition& Current = Waves[WaveIndex];
+	if (!Waves.IsValidIndex(WaveIndex + 1))
+	{
+		return Current.StatScaling;
+	}
+
+	const FWaveDefinition& Next = Waves[WaveIndex + 1];
+	const double Alpha = FMath::Clamp((Elapsed - Current.StartTime) / (Next.StartTime - Current.StartTime), 0., 1.);
+	FEnemyStatScaling Result;
+	Result.HealthMultiplier = FMath::LerpStable(Current.StatScaling.HealthMultiplier, Next.StatScaling.HealthMultiplier, Alpha);
+	Result.AttackPowerMultiplier = FMath::LerpStable(Current.StatScaling.AttackPowerMultiplier, Next.StatScaling.AttackPowerMultiplier, Alpha);
+	return Result;
+}
+
 FString UStageWaveData::GetValidationError() const
 {
 	if (!FMath::IsFinite(StageDuration) || StageDuration <= 0.f || Waves.IsEmpty())
@@ -43,6 +59,10 @@ FString UStageWaveData::GetValidationError() const
 			|| (Index == 0 ? Wave.StartTime != 0.f : Wave.StartTime <= Waves[Index - 1].StartTime))
 		{
 			return FString::Printf(TEXT("Waves[%d] invalid StartTime"), Index);
+		}
+		if (!Wave.StatScaling.IsValid())
+		{
+			return FString::Printf(TEXT("Waves[%d] requires finite HealthMultiplier > 0 and AttackPowerMultiplier >= 0"), Index);
 		}
 		if (!FMath::IsFinite(Wave.SpawnRate) || Wave.SpawnRate < 0.f
 			|| !FMath::IsWithinInclusive(Wave.MaxAliveEnemies, 0, AEnemySpawner::HardMaxAliveEnemies))

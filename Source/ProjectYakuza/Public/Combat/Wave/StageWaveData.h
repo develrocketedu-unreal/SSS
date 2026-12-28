@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/Wave/EnemyStatScaling.h"
 #include "Engine/DataAsset.h"
 #include "StageWaveData.generated.h"
 
@@ -37,6 +38,10 @@ struct PROJECTYAKUZA_API FWaveDefinition
 	// 이전 웨이브에서 살아남은 일반 적도 포함한다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Wave", meta=(ClampMin="0", ClampMax="1000"))
 	int32 MaxAliveEnemies = 50;
+
+	// 웨이브 시작 시점의 배율. 다음 웨이브까지 전투 시간에 따라 선형 보간한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Wave")
+	FEnemyStatScaling StatScaling;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Wave")
 	TArray<FEnemySpawnEntry> EnemyEntries;
@@ -78,4 +83,7 @@ public:
 	TArray<FBossSpawnEvent> BossEvents;
 
 	FString GetValidationError() const;
+
+	// 검증된 데이터의 현재 웨이브와 전투 경과 시간(초)을 사용한다.
+	FEnemyStatScaling GetSpawnScaling(int32 WaveIndex, double Elapsed) const;
 };

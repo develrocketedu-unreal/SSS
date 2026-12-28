@@ -4,6 +4,7 @@
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Character/EnemyCharacter.h"
+#include "Combat/Wave/StageWaveData.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
 #include "ProjectYakuza.h"
@@ -280,7 +281,7 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 		}
 		const FBossSpawnEvent& Event = Events[NextBoss];
 		--Attempts;
-		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(Event.BossClass, this);
+		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(Event.BossClass, this, FEnemyStatScaling{});
 		if (!IsActive() || !IsValid(EnemySpawner))
 		{
 			return;
@@ -318,11 +319,14 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 		return;
 	}
 	SpawnBudget = WaveSpawn::Accumulate(Wave, SpawnBudget, MaxSpawnBudget, Elapsed, UpdateDelta);
+	// 같은 갱신에서 생성하는 적은 동일한 배율을 공유한다.
+	const FEnemyStatScaling Scaling = StageData->GetSpawnScaling(WaveIndex, Elapsed);
 	while (Attempts > 0 && SpawnBudget >= 1 && Normal < Cap && Total < AEnemySpawner::HardMaxAliveEnemies)
 	{
 		--Attempts;
 		const int32 Entry = Wave.SelectEntry(FMath::FRand());
-		if (!Wave.EnemyEntries.IsValidIndex(Entry) || !EnemySpawner->TrySpawnEnemyOfClass(Wave.EnemyEntries[Entry].EnemyClass, this)
+		if (!Wave.EnemyEntries.IsValidIndex(Entry)
+			|| !EnemySpawner->TrySpawnEnemyOfClass(Wave.EnemyEntries[Entry].EnemyClass, this, Scaling)
 			|| !IsActive() || !IsValid(EnemySpawner))
 		{
 			break;
