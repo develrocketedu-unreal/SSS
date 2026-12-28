@@ -16,10 +16,12 @@
 
 - UE 5.9 Win64 Development Editor 빌드와 `git diff --check`를 통과했다. 기존 엔진 Fab 의존성 경고가 출력됐다.
 - 격리된 사용자 디렉터리에서 기본 `TestLevel`을 스탠드얼론으로 실행했다. 빈 프로필 기준 `Currency: 0`, `AttackSpeed: Lv.0`, `MaxHealth: Lv.0`을 Output Log와 1280×720 좌측 상단 캡처에서 확인했다. 캡처는 UI를 포함한 엔진 screenshot 명령을 사용했다.
-- 기존 슬롯과 실패 상태의 화면 캡처, 최신 main 통합 빌드, PIE, 패키징, 독립 리뷰는 미실시다.
+- PR #12 head `7124c31284ec582933650212b92be846d5f4d531`에서 값이 들어 있는 슬롯으로 재검증했다. 시작 시 Unreal MCP로 ProjectYakuza와 `TestLevel`을 확인했다.
+- 격리된 사용자 디렉터리에 UE 저장 API로 재화 1,250, 공격속도 2단계, 최대 체력 4단계인 테스트 슬롯을 생성했다. 강화 저장 순서는 최대 체력 → 공격속도로 구성했다. 실제 `TestLevel` 스탠드얼론의 좌측 상단과 Output Log에 `Currency: 1250`, `AttackSpeed: Lv.2`, `MaxHealth: Lv.4`가 테이블 순서로 표시됐다. 실행 전후 테스트 슬롯의 내용은 일치했다.
+- 추가 검증 증거는 임시 작업 폴더 `ProjectYakuza-PopulatedProfile-26a0d686af/IsolatedUser`의 `profile-values.log`와 `Saved/Screenshots/WindowsEditor/PopulatedProfile00000.png`에 있다. 실패 상태의 화면 캡처, 최신 main 통합 빌드, PIE, 패키징, 독립 리뷰는 미실시다.
 
 ## 인계 및 후속 작업
 
-- 로컬 구현과 화면 확인을 완료했다. Git 커밋·push·PR 변경 및 UVCS 체크인은 미반영이다.
+- 화면 표시 코드가 PR #12에 반영됐다. 이번 추가 검증에서는 소스·설정·애셋을 수정하지 않았으며 검증 기록의 커밋·push와 UVCS 체크인은 미반영이다.
 - 프로필 로드 소스와 태그가 들어 있는 로비 테이블이 있는 환경에서 표시를 사용한다. 정식 로비 UI 연결 후 개발용 출력 코드와 설정을 정리한다.
 - 별도 지시 없이 15초 표시와 기술용 행 이름을 선택했다. `[LobbyProfileDebug]`의 `UpgradeData` 설정을 비우면 표시를 끌 수 있다.
