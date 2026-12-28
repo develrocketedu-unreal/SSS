@@ -2,6 +2,7 @@
 
 #include "Character/EnemyCharacter.h"
 #include "Combat/Wave/CombatManager.h"
+#include "Combat/Wave/EnemyStatScaling.h"
 #include "Components/SceneComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -41,8 +42,6 @@ bool AEnemySpawner::ClaimForManager(ACombatManager* Manager)
 		return false;
 	}
 
-	StopSpawning();
-	// 제어권을 반납해도 독립 스폰 타이머는 자동으로 재개하지 않는다.
 	ActiveManager = Manager;
 	AliveEnemies.Reserve(HardMaxAliveEnemies);
 	return true;
@@ -61,36 +60,6 @@ void AEnemySpawner::ReleaseManager(ACombatManager* Manager)
 	}
 }
 
-void AEnemySpawner::StartSpawning()
-{
-	UWorld* World = GetWorld();
-	if (!HasAuthority() || !World || !ActiveManager.IsExplicitlyNull()
-		|| World->GetTimerManager().IsTimerActive(SpawnTimerHandle))
-	{
-		return;
-	}
-
-	if (!EnemyClass || EnemyClass->HasAnyClassFlags(CLASS_Abstract)
-		|| !FMath::IsFinite(SpawnInterval) || SpawnInterval <= 0.0f
-		|| MaxAliveEnemies < 1 || MaxAliveEnemies > HardMaxAliveEnemies || !HasValidLocationSettings())
-	{
-		UE_LOG(LogProjectYakuza, Warning, TEXT("EnemySpawner '%s' has invalid settings."), *GetName());
-		return;
-	}
-
-	World->GetTimerManager().SetTimer(SpawnTimerHandle, this, &AEnemySpawner::TrySpawnEnemy, SpawnInterval, true);
-}
-
-void AEnemySpawner::StopSpawning()
-{
-	if (UWorld* World = GetWorld())
-	{
-		World->GetTimerManager().ClearTimer(SpawnTimerHandle);
-	}
-
-	SpawnTimerHandle.Invalidate();
-}
-
 int32 AEnemySpawner::GetAliveEnemyCount() const
 {
 	int32 Count = 0;
@@ -106,42 +75,19 @@ int32 AEnemySpawner::GetAliveEnemyCount() const
 	return Count;
 }
 
-void AEnemySpawner::BeginPlay()
-{
-	Super::BeginPlay();
-	
-	if (bAutoStartSpawning)
-	{
-		StartSpawning();
-	}
-}
-
 void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	StopSpawning();
 	ActiveManager.Reset();
 	AliveEnemies.Reset();
 	
 	Super::EndPlay(EndPlayReason);
 }
 
-void AEnemySpawner::TrySpawnEnemy()
-{
-	if (ActiveManager.IsExplicitlyNull() && RefreshAliveEnemyCount() < MaxAliveEnemies)
-	{
-		SpawnEnemyInternal(EnemyClass);
-	}
-}
-
-AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass, ACombatManager* Requester)
-{
-	return IsControlledBy(Requester) ? SpawnEnemyInternal(InEnemyClass) : nullptr;
-}
-
-AEnemyCharacter* AEnemySpawner::SpawnEnemyInternal(TSubclassOf<AEnemyCharacter> InEnemyClass)
+AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass,
+    ACombatManager* Requester, const FEnemyStatScaling& Scaling)
 {
     UWorld* World = GetWorld();
-    if (!World || !HasAuthority() || !HasActorBegunPlay() || IsActorBeingDestroyed()
+    if (!World || !HasAuthority() || !IsControlledBy(Requester) || !HasActorBegunPlay() || IsActorBeingDestroyed()
         || bSpawning || AliveEnemies.Num() >= HardMaxAliveEnemies || !HasValidLocationSettings()
         || !IsValid(InEnemyClass.Get()) || InEnemyClass->HasAnyClassFlags(CLASS_Abstract))
     {
@@ -173,7 +119,7 @@ AEnemyCharacter* AEnemySpawner::SpawnEnemyInternal(TSubclassOf<AEnemyCharacter> 
 
     const AEnemyCharacter* EnemyCDO = InEnemyClass.GetDefaultObject();
 
-    if (!IsValid(EnemyCDO))
+    if (!IsValid(EnemyCDO) || !EnemyCDO->CanApplySpawnScaling(Scaling))
     {
         return nullptr;
     }
@@ -219,6 +165,11 @@ AEnemyCharacter* AEnemySpawner::SpawnEnemyInternal(TSubclassOf<AEnemyCharacter> 
 
     FActorSpawnParameters SpawnParams;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
+    // SpawnActor 반환 전에 BeginPlay가 호출되므로 배율을 미리 전달한다.
+    SpawnParams.CustomPreSpawnInitialization = [Scaling](AActor* Actor)
+    {
+        CastChecked<AEnemyCharacter>(Actor)->SpawnScaling = Scaling;
+    };
 
     for (int32 Attempt = 0; Attempt < MaxSpawnAttempts; ++Attempt)
     {
