@@ -35,6 +35,11 @@ struct PROJECTYAKUZA_API FWeaponMods
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
 	float DamageMultiplier = 1.0f;
 
+	// 중앙 탄환을 제외한 추가 탄환에만 적용하는 피해 배율.
+	// 기본값 1.0은 추가적인 피해량 변경이 없음을 의미한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	float ExtraDamageMultiplier = 1.0f;
+
 	// 기본 투사체 이동 속도에 적용할 배율.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
 	float SpeedMultiplier = 1.0f;
@@ -129,6 +134,11 @@ struct PROJECTYAKUZA_API FWeaponModRow : public FTableRowBase
 	// 예를 들어 1.7은 기본 피해량의 170%를 의미한다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
 	FScalableFloat DamageMultiplier = FScalableFloat(1.0f);
+
+	// 추가 탄환의 피해량을 강화 단계별로 조정한다.
+	// 전체 피해 배율이 적용된 이후 추가 탄환에만 곱해진다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat ExtraDamageMultiplier = FScalableFloat(1.0f);
 
 	// 기본 투사체 이동 속도에 적용할 배율.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")

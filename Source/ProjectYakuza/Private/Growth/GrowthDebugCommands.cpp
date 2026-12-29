@@ -188,6 +188,9 @@ struct FGrowthDebugCommands
 
 		Out.Logf(TEXT("DamageMultiplier = %.3f"),Mods.DamageMultiplier);
 
+		// 중앙 탄환과 추가 탄환의 피해 배율을 구분하여 확인한다.
+		Out.Logf(TEXT("ExtraDamageMultiplier = %.3f"),Mods.ExtraDamageMultiplier);
+
 		Out.Logf(TEXT("SpeedMultiplier  = %.3f"),Mods.SpeedMultiplier);
 
 		Out.Logf(TEXT("RangeMultiplier  = %.3f"),Mods.RangeMultiplier);

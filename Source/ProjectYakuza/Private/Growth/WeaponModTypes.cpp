@@ -205,6 +205,10 @@ EDataValidationResult FWeaponModRow::IsDataValid(FDataValidationContext& Context
 	// 기본 투사체 피해량 배율을 검증한다.
 	bIsValid &= ValidateWeaponField(Context, TEXT("DamageMultiplier"), DamageMultiplier, EWeaponValueRule::PositiveMultiplier);
 
+	// 추가 탄환 피해 배율은 유한한 양수만 허용한다.
+	// 1보다 작은 값은 피해 감소, 1보다 큰 값은 피해 증가를 의미한다.
+	bIsValid &= ValidateWeaponField(Context,TEXT("ExtraDamageMultiplier"),ExtraDamageMultiplier,EWeaponValueRule::PositiveMultiplier);
+
 	// 탄환 이동 속도 배율을 검증한다.
 	bIsValid &= ValidateWeaponField(Context, TEXT("SpeedMultiplier"), SpeedMultiplier, EWeaponValueRule::PositiveMultiplier);
 
@@ -260,8 +264,10 @@ bool FWeaponModRow::Evaluate(int32 Rank, FWeaponMods& OutMods) const
 		return false;
 	}
 
-	// 투사체 피해량, 이동 속도, 사거리 및 충돌 반경 배율을 계산한다.
+	// 전체 피해량, 추가 탄환 피해량, 이동 속도,
+	// 사거리 및 충돌 반경 배율을 강화 단계에 맞게 계산한다.
 	if (!EvaluateValue(DamageMultiplier, EWeaponValueRule::PositiveMultiplier, Result.DamageMultiplier)
+		|| !EvaluateValue(ExtraDamageMultiplier, EWeaponValueRule::PositiveMultiplier, Result.ExtraDamageMultiplier)
 		|| !EvaluateValue(SpeedMultiplier, EWeaponValueRule::PositiveMultiplier, Result.SpeedMultiplier)
 		|| !EvaluateValue(RangeMultiplier, EWeaponValueRule::PositiveMultiplier, Result.RangeMultiplier)
 		|| !EvaluateValue(RadiusMultiplier, EWeaponValueRule::PositiveMultiplier, Result.RadiusMultiplier))
@@ -348,9 +354,10 @@ bool FWeaponMods::TryCombine(const FWeaponMods& Other)
 		return true;
 	};
 
-	// 각 무기 개조 증강의 배율을 독립적으로 결합한다.
-	// 하나의 필드라도 결합에 실패하면 전체 결과를 폐기한다.
+	// 전체 피해 배율과 추가 탄환 피해 배율을 독립적으로 결합한다.
+	// 다른 무기 개조와 조합해도 중앙 탄환의 피해량을 유지한다.
 	if (!CombineMultiplier(DamageMultiplier, Other.DamageMultiplier, Result.DamageMultiplier)
+		|| !CombineMultiplier(ExtraDamageMultiplier, Other.ExtraDamageMultiplier, Result.ExtraDamageMultiplier)
 		|| !CombineMultiplier(SpeedMultiplier, Other.SpeedMultiplier, Result.SpeedMultiplier)
 		|| !CombineMultiplier(RangeMultiplier, Other.RangeMultiplier, Result.RangeMultiplier)
 		|| !CombineMultiplier(RadiusMultiplier, Other.RadiusMultiplier, Result.RadiusMultiplier))

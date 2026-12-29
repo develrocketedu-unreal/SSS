@@ -61,6 +61,11 @@ namespace WeaponModTest
 		bPassed &= Test.TestTrue(Label + TEXT(" - 확산각"),
 			FMath::IsNearlyEqual(Actual.SpreadAngle, Expected.SpreadAngle, Tolerance));
 
+		// 전체 피해 배율과 별개로 추가 탄환 피해 배율도 비교한다.
+		// 결합 실패 시 해당 필드가 변경되지 않았는지도 함께 검증한다.
+		bPassed &= Test.TestTrue(Label + TEXT(" - 추가 탄환 피해 배율"),
+			FMath::IsNearlyEqual(Actual.ExtraDamageMultiplier,Expected.ExtraDamageMultiplier,Tolerance));
+
 		bPassed &= Test.TestTrue(Label + TEXT(" - 피해량 배율"),
 			FMath::IsNearlyEqual(Actual.DamageMultiplier, Expected.DamageMultiplier, Tolerance));
 
@@ -1952,6 +1957,281 @@ bool FWeaponModFireDirectionPreservationTest::RunTest(const FString& Parameters)
 
 	AddInfo(FString::Printf(TEXT("[FireDirectionPreservation] Repeats=%d | FinalCount=%d | Passed=%s"),
 		RepeatCount, Directions.Num(), bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModExtraDamageValidationTest,"ProjectYakuza.Growth.WeaponMod.ExtraDamageValidation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModExtraDamageValidationTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 추가 탄환 피해 배율만 변경하여
+	// 다른 필드의 유효성 검사 영향을 배제한다.
+	const auto Verify = [&](const TCHAR* CaseName,float Multiplier,EDataValidationResult ExpectedResult,uint32 ExpectedErrors)
+	{
+		FWeaponModRow Row;
+
+		Row.ExtraDamageMultiplier.Value = Multiplier;
+
+		// 기존 데이터 검증 헬퍼를 재사용한다.
+		bPassed &= WeaponModTest::VerifyValidation(*this,CaseName,Row,ExpectedResult,ExpectedErrors);
+
+		++CaseCount;
+	};
+
+	// 1. 정상적인 추가 탄환 피해 배율
+	Verify(TEXT("기본 추가 탄환 피해 배율"),
+		1.0f,EDataValidationResult::Valid,0);
+
+	Verify(TEXT("병렬 총열 추가 탄환 피해 감소"),
+		0.25f,EDataValidationResult::Valid,0);
+
+	Verify(TEXT("추가 탄환 피해 증가"),
+		1.5f,EDataValidationResult::Valid,0);
+
+	// 2. 비정상적인 추가 탄환 피해 배율
+	Verify(TEXT("추가 탄환 피해 배율 0"),
+		0.0f,EDataValidationResult::Invalid,1);
+
+	Verify(TEXT("추가 탄환 피해 배율 음수"),
+		-1.0f,EDataValidationResult::Invalid,1);
+
+	Verify(TEXT("추가 탄환 피해 배율 NaN"),
+		std::numeric_limits<float>::quiet_NaN(),EDataValidationResult::Invalid,1);
+
+	Verify(TEXT("추가 탄환 피해 배율 Infinity"),
+		std::numeric_limits<float>::infinity(),EDataValidationResult::Invalid,1);
+
+	AddInfo(FString::Printf(TEXT("[ExtraDamageValidation] Cases=%d | Passed=%s"),
+		CaseCount,bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModExtraDamageEvaluationTest,"ProjectYakuza.Growth.WeaponMod.ExtraDamageEvaluation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModExtraDamageEvaluationTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 1. 신규 필드를 설정하지 않은 기존 데이터의 기본값을 확인한다.
+	{
+		FWeaponModRow DefaultRow;
+		FWeaponMods Result;
+
+		if (!TestTrue(TEXT("기본 무기 개조 수치 계산"),DefaultRow.Evaluate(1, Result)))
+		{
+			return false;
+		}
+
+		// 추가 탄환 피해 배율 기본값은 기존 동작을 유지해야 한다.
+		bPassed &= TestEqual(TEXT("추가 탄환 피해 배율 기본값"),Result.ExtraDamageMultiplier,1.0f);
+
+		bPassed &= TestEqual(TEXT("전체 피해 배율 기본값"),Result.DamageMultiplier,1.0f);
+	}
+
+	// 2. 실제 프로젝트 에셋에 의존하지 않는 임시 커브를 생성한다.
+	TStrongObjectPtr<UCurveTable> CurveTable(NewObject<UCurveTable>());
+
+	if (!TestNotNull(TEXT("추가 탄환 피해 테스트 CurveTable 생성"),CurveTable.Get()))
+	{
+		return false;
+	}
+
+	const FName CurveName(TEXT("Test_ExtraDamageMultiplier"));
+
+	FRichCurve& Curve = CurveTable->AddRichCurve(CurveName);
+
+	// 강화 단계에 따라 서로 다른 배율을 반환하도록 설정한다.
+	Curve.AddKey(1.0f, 0.25f);
+	Curve.AddKey(2.0f, 0.50f);
+	Curve.AddKey(3.0f, 0.75f);
+
+	FWeaponModRow Row;
+
+	// 전체 피해 배율과 추가 탄환 피해 배율을 독립적으로 설정한다.
+	Row.DamageMultiplier.Value = 1.8f;
+
+	Row.ExtraDamageMultiplier.Value = 1.0f;
+	Row.ExtraDamageMultiplier.Curve.CurveTable = CurveTable.Get();
+	Row.ExtraDamageMultiplier.Curve.RowName = CurveName;
+
+	const float ExpectedValues[] = {0.25f,0.50f,0.75f};
+
+	// 3. 강화 단계별 배율 계산 결과를 확인한다.
+	for (int32 Rank = 1; Rank <= 3; ++Rank)
+	{
+		FWeaponMods Result;
+
+		const FString Label = FString::Printf(TEXT("추가 탄환 %d단계"), Rank);
+
+		if (!TestTrue(Label + TEXT(" 수치 계산"),Row.Evaluate(Rank, Result)))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(Label + TEXT(" 추가 탄환 피해 배율"),
+			FMath::IsNearlyEqual(Result.ExtraDamageMultiplier,ExpectedValues[Rank - 1]));
+
+		// 추가 탄환 배율이 전체 피해 배율을 변경하면 안 된다.
+		bPassed &= TestTrue(Label + TEXT(" 전체 피해 배율 유지"),
+			FMath::IsNearlyEqual(Result.DamageMultiplier,1.8f));
+
+		AddInfo(FString::Printf(TEXT("[ExtraDamageEvaluation] Rank=%d | Damage=%.2f | ExtraDamage=%.2f"),
+			Rank,Result.DamageMultiplier,Result.ExtraDamageMultiplier));
+	}
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModExtraDamageCombineTest,"ProjectYakuza.Growth.WeaponMod.ExtraDamageCombine",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModExtraDamageCombineTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 병렬 총열 III의 무기 개조 수치를 구성한다.
+	FWeaponMods ParallelBarrels;
+
+	ParallelBarrels.ExtraProjectiles = 6;
+	ParallelBarrels.SpreadAngle = 54.0f;
+	ParallelBarrels.ExtraDamageMultiplier = 0.25f;
+
+	// 과충전 탄약 III의 무기 개조 수치를 구성한다.
+	FWeaponMods Overcharge;
+
+	Overcharge.DamageMultiplier = 1.8f;
+	Overcharge.SpeedMultiplier = 0.65f;
+
+	// 이후 추가 탄환 강화 증강이 존재하는 상황을 가정한다.
+	FWeaponMods ExtraDamageBoost;
+
+	ExtraDamageBoost.ExtraDamageMultiplier = 1.2f;
+
+	// 1. 병렬 총열과 전체 피해 증가 효과를 결합한다.
+	FWeaponMods Forward = ParallelBarrels;
+
+	if (!TestTrue(TEXT("병렬 총열과 과충전 탄약 결합"),Forward.TryCombine(Overcharge)))
+	{
+		return false;
+	}
+
+	// 전체 피해 배율과 추가 탄환 피해 배율은 독립적으로 유지된다.
+	FWeaponMods Expected;
+
+	Expected.ExtraProjectiles = 6;
+	Expected.SpreadAngle = 54.0f;
+	Expected.DamageMultiplier = 1.8f;
+	Expected.SpeedMultiplier = 0.65f;
+	Expected.ExtraDamageMultiplier = 0.25f;
+
+	bPassed &= WeaponModTest::VerifyMods(*this,TEXT("전체 피해 및 추가 탄환 배율 독립 결합"),Forward,Expected);
+
+	// 2. 추가 탄환 강화 효과를 결합한다.
+	if (!TestTrue(TEXT("추가 탄환 강화 효과 결합"),Forward.TryCombine(ExtraDamageBoost)))
+	{
+		return false;
+	}
+
+	// 0.25 × 1.2 = 0.30
+	Expected.ExtraDamageMultiplier = 0.30f;
+
+	bPassed &= WeaponModTest::VerifyMods(*this,TEXT("추가 탄환 피해 배율 곱연산"),Forward,Expected);
+
+	// 3. 반대 순서로 결합하여 결과가 동일한지 확인한다.
+	FWeaponMods Reverse = ExtraDamageBoost;
+
+	if (!TestTrue(TEXT("역순 과충전 탄약 결합"),Reverse.TryCombine(Overcharge)))
+	{
+		return false;
+	}
+
+	if (!TestTrue(TEXT("역순 병렬 총열 결합"),Reverse.TryCombine(ParallelBarrels)))
+	{
+		return false;
+	}
+
+	bPassed &= WeaponModTest::VerifyMods(*this,TEXT("추가 탄환 피해 결합 순서 독립성"),Reverse,Forward);
+
+	AddInfo(FString::Printf(TEXT("[ExtraDamageCombine] Damage=%.2f | ExtraDamage=%.2f | Passed=%s"),
+		Forward.DamageMultiplier,Forward.ExtraDamageMultiplier,bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModExtraDamageFailureTest,"ProjectYakuza.Growth.WeaponMod.ExtraDamageFailure",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModExtraDamageFailureTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 실패 전 정상적으로 보유하고 있던 무기 개조 상태를 구성한다.
+	FWeaponMods Original;
+
+	Original.ExtraProjectiles = 6;
+	Original.SpreadAngle = 54.0f;
+	Original.DamageMultiplier = 1.8f;
+	Original.ExtraDamageMultiplier = 0.25f;
+	Original.SpeedMultiplier = 0.65f;
+
+	// 1. 추가 탄환 피해 배율의 비정상 입력을 검사한다.
+	const float InvalidValues[] ={0.0f,-1.0f,std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity()};
+
+	int32 CaseCount = 0;
+
+	for (const float InvalidValue : InvalidValues)
+	{
+		const FString Label = FString::Printf(TEXT("추가 탄환 비정상 배율 %d"),CaseCount + 1);
+
+		FWeaponMods Incoming;
+
+		// 결합 도중 일부 필드만 변경되는 문제도 함께 검증한다.
+		Incoming.ExtraProjectiles = 2;
+		Incoming.DamageMultiplier = 1.5f;
+		Incoming.ExtraDamageMultiplier = InvalidValue;
+
+		// 기존 결합 실패 및 원본 보존 검사 헬퍼를 재사용한다.
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this,*Label,Original,Incoming);
+
+		// 강화 단계별 수치 계산에서도 비정상 값을 거부해야 한다.
+		FWeaponModRow Row;
+
+		Row.ExtraDamageMultiplier.Value = InvalidValue;
+
+		FWeaponMods Result = Original;
+
+		bPassed &= TestFalse(Label + TEXT(" Evaluate 실패"),Row.Evaluate(1, Result));
+
+		// Evaluate 실패 시 기존 출력값이 보존되어야 한다.
+		bPassed &= WeaponModTest::VerifyMods(*this,*Label,Result,Original,0.0f);
+
+		++CaseCount;
+	}
+
+	// 2. 각각의 값은 유효하지만 결합 결과가
+	// float 표현 범위를 초과하는 경우를 검사한다.
+	FWeaponMods LargeValue = Original;
+
+	LargeValue.ExtraDamageMultiplier = std::numeric_limits<float>::max();
+
+	FWeaponMods OverflowValue;
+
+	OverflowValue.ExtraDamageMultiplier = 2.0f;
+
+	bPassed &= WeaponModTest::VerifyCombineFailure(*this,TEXT("추가 탄환 피해 배율 오버플로 차단"),
+		LargeValue,OverflowValue);
+
+	++CaseCount;
+
+	AddInfo(FString::Printf(TEXT("[ExtraDamageFailure] Cases=%d | Passed=%s"),
+		CaseCount,bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
 }
