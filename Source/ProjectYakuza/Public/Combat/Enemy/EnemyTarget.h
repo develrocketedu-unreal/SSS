@@ -5,7 +5,7 @@
 
 class AEnemyCharacter;
 
-// Entity indices are local to a world. Never resolve an index without its serial.
+// Actor는 약한 참조로, Mass는 월드와 일련번호가 포함된 핸들로 식별한다. 사용 직전에 생존 여부를 확인한다.
 struct FEnemyTarget
 {
 	TWeakObjectPtr<AEnemyCharacter> Actor;

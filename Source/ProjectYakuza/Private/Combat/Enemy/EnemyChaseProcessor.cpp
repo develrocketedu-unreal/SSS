@@ -1,6 +1,7 @@
 #include "Combat/Enemy/MassEnemySubsystem.h"
 
 #include "Components/CapsuleComponent.h"
+#include "Combat/Enemy/EnemyNavigation.h"
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
 #include "MassExecutionContext.h"
@@ -33,6 +34,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 	const float PlayerRadius = Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
 	const float Dt = Context.GetDeltaTimeSeconds();
 	int32 PathBudget = 8;
+	// 같은 내비게이션 데이터를 쓰는 적끼리 이번 실행의 플레이어 투영 위치를 공유한다.
 	TMap<const ANavigationData*, FNavLocation> Goals;
 	Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk)
 	{
@@ -50,6 +52,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			const FVector P = E.Transform.GetLocation();
 			const FVector Offset(0, 0, E.HalfHeight + 2.);
 			const FVector Feet = P - Offset;
+			// 도착 여유는 두 캡슐 표면 사이의 거리다. 플레이어 쪽 이동 차단은 별도로 처리한다.
 			const double Remaining = FVector::Dist2D(Feet, Goal) - PlayerRadius - E.Radius - E.AcceptanceRadius;
 			if (Remaining <= 0.1 && FMath::Abs(Feet.Z - Goal.Z) < E.HalfHeight)
 			{
@@ -68,11 +71,26 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				continue;
 			}
 			FVector Hit;
+			FNavLocation Recovery;
+			bool bRecovering = false;
 			E.Repath -= Dt;
 			if (E.Repath <= 0)
 			{
-				// Reuse the next corner. Only obstructed paths consume the per-frame search budget.
-				if (Nav->Raycast(Feet, Target.Location, Hit, Nav->GetDefaultQueryFilter()))
+				// 다음 경유점을 재사용하고, 직선 이동이 막혀 경로 탐색이 필요할 때만 프레임 예산을 쓴다.
+				const bool bBlocked = Nav->Raycast(Feet, Target.Location, Hit, Nav->GetDefaultQueryFilter());
+				FNavLocation Edge;
+				bRecovering = bBlocked && FVector::DistSquared2D(Feet, Hit) <= 0.0001
+					&& Nav->ProjectPoint(Feet, Edge, FVector(1, 1, 45))
+					&& FVector::DistSquared2D(Feet, Edge.Location) <= 0.0001
+					&& EnemyNavigation::IsBlockedStart(*Nav, Edge)
+					&& EnemyNavigation::FindInset(*Nav, Edge, Recovery);
+				if (bRecovering)
+				{
+					// 경계 복구도 일반 이동으로 처리해 이웃과 월드 충돌 검사를 유지한다.
+					E.Waypoint = Recovery.Location;
+					E.Repath = 0;
+				}
+				else if (bBlocked)
 				{
 					if (PathBudget <= 0)
 					{
@@ -90,7 +108,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 					}
 					const auto& Points = Result.Path->GetPathPoints();
 					E.Waypoint = Points[1].Location;
-					// Recast corners may be tighter than the physical capsule. Aim outside the bend.
+					// 경로 모서리가 실제 캡슐에 너무 좁을 수 있어 바깥쪽 경유점을 검사한다.
 					if (Points.Num() > 2)
 					{
 						const FVector In = (E.Waypoint - Feet).GetSafeNormal2D();
@@ -114,7 +132,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 
 			const FVector Direction = (E.Waypoint - Feet).GetSafeNormal2D();
 			const double Step = FMath::Min3(double(E.Speed * Dt), FVector::Dist2D(Feet, E.Waypoint), double(E.Radius * 0.5f));
-			// Project the approach onto nearby capsule tangents. Commit in query order.
+			// 이웃을 파고드는 이동 성분만 줄이고 접선 방향은 남긴다.
 			FVector Delta = Direction * Step;
 			struct FPlaneLimit
 			{
@@ -137,7 +155,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 					Delta += Normal * FMath::Max(0., -Delta.Dot(Normal) - Limits.Last().Gap);
 				}
 			});
-			// A later tangent may violate an earlier one. Clip the final step to every half-plane.
+			// 다음 이웃을 피하면서 앞선 제한을 넘을 수 있어 전체 이동을 다시 모든 제한에 맞춘다.
 			double Fraction = 1;
 			for (const auto& Limit : Limits)
 			{
@@ -155,7 +173,9 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			FNavLocation Next;
 			if (!Nav->ProjectPoint(Feet + Delta, Next, FVector(3,3,45))
 				|| FVector::DistSquared2D(Feet + Delta, Next.Location) > 0.0001
-				|| Nav->Raycast(Feet, Next.Location, Hit, Nav->GetDefaultQueryFilter()))
+				|| (bRecovering
+					? Next.NodeRef != Recovery.NodeRef || Nav->Raycast(Next.Location, Feet, Hit, Nav->GetDefaultQueryFilter())
+					: Nav->Raycast(Feet, Next.Location, Hit, Nav->GetDefaultQueryFilter())))
 			{
 				E.Repath = 0;
 				continue;
@@ -165,7 +185,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			FHitResult Block;
 			if (World->SweepSingleByChannel(Block, P, Destination, FQuat::Identity, ECC_Pawn, Shape))
 			{
-				// Slide only along an obstacle. Recheck the new step against both navigation and neighbors.
+				// 벽을 따라 바뀐 이동 경로도 내비게이션과 이웃의 허용 범위를 벗어나면 안 된다.
 				const FVector Slide = FVector::VectorPlaneProject(Delta, Block.Normal.GetSafeNormal2D());
 				FNavLocation Along;
 				if (Block.bStartPenetrating || Slide.IsNearlyZero(0.01)
@@ -186,6 +206,7 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			E.Velocity = (Destination - P) / Dt;
 			E.Transform.SetLocation(Destination);
 			E.Transform.SetRotation(E.Velocity.GetSafeNormal2D().Rotation().Quaternion());
+			// 뒤에서 처리하는 적은 방금 확정한 새 위치를 기준으로 이웃을 찾는다.
 			System->MoveCell(Entity, Destination);
 		}
 	});

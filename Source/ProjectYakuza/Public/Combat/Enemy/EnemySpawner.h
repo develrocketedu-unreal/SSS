@@ -24,6 +24,7 @@ public:
 
 	// 사망하거나 제거된 적을 목록에서 정리하고 생존 수를 반환한다.
 	int32 RefreshAliveEnemyCount();
+	// 일반 적은 항목별로 Actor 또는 Mass로 생성한다. 실패하면 비어 있는 대상을 반환한다.
 	FEnemyTarget TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
 		const FEnemyStatScaling& Scaling);
 	bool ClaimForManager(ACombatManager* Manager);

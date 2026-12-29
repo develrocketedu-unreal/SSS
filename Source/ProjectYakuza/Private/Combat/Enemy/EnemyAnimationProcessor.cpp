@@ -14,8 +14,7 @@
 
 int32 UMassEnemySubsystem::RegisterVisual(const FMassEnemyDefinition& Def)
 {
-	// This world runs chase outside the global Mass phases. Own a separate batch
-	// so submitting enemies cannot flush any other system's pending transforms.
+	// 일반 적의 갱신을 별도로 묶어 다른 Mass 시스템이 대기 중인 변환까지 함께 반영하지 않도록 한다.
 	if (!Visualizer.IsValid())
 	{
 		Visualizer = GetWorld()->SpawnActor<AMassVisualizer>();
@@ -84,12 +83,13 @@ void UEnemyAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 				continue;
 			}
 
-			// AutoPlay layer 0 supplies the base pose. Layer 1 uses actual planar
-			// speed in cm/s, including zero when the crowd blocks movement.
+			// 레이어 0은 기본 자세, 레이어 1은 실제 평면 속도(cm/s)를 쓴다.
+			// 군집에 막혔을 때는 설정된 최고 속도와 관계없이 대기 자세로 돌아간다.
 			auto& Movement = Layers[I].BlendSpaceLayers;
 			if (Movement.IsEmpty())
 			{
 				Movement.AddDefaulted_GetRef().LayerIndex = 1;
+				// 첫 프레임은 이전 위치가 없으므로 스폰 위치에서 시작한다.
 				Item->Previous = Enemy.Transform;
 			}
 			Movement[0].Data.BlendPosition.X = static_cast<float>(Enemy.Velocity.Size2D());

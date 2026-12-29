@@ -54,6 +54,7 @@ struct PROJECTYAKUZA_API FMassEnemyDefinition
 	UPROPERTY(EditAnywhere, Category="Display")
 	TObjectPtr<UAnimSequenceTransformProviderData> MovementProvider;
 
+	// 캡슐 중심 기준의 로컬 표시 보정값이다. 충돌 및 조준 위치에는 적용하지 않는다.
 	UPROPERTY(EditAnywhere, Category="Display")
 	FTransform MeshOffset;
 
@@ -72,7 +73,7 @@ struct PROJECTYAKUZA_API FEnemySpawnEntry
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(ClampMin="0"))
 	float SpawnWeight = 1.f;
 
-	// Mass 선택 시 EnemyClass는 복구용으로만 유지한다.
+	// Mass를 선택하면 EnemyClass는 설정 전환용으로 보존한다. 잘못된 Mass 설정을 Actor로 자동 대체하지 않는다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn")
 	bool bUseMass = false;
 

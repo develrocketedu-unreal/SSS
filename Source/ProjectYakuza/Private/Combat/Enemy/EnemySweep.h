@@ -4,7 +4,7 @@
 
 namespace EnemySweep
 {
-	// Sphere against a vertical capsule in its local frame. 2 means no hit in [0,1].
+	// 수직 캡슐 기준으로 이동 구의 첫 접촉 시각을 구한다. 구간은 0~1이며 2는 충돌 없음이다.
 	inline double FirstHit(FVector Start, FVector Delta, double Radius, double AxisHalf)
 	{
 		const auto Entry = [Radius](FVector P, FVector V)
@@ -27,4 +27,28 @@ namespace EnemySweep
 		}
 		return FMath::Min(Entry(Start + Axis, Delta), Entry(Start - Axis, Delta));
 	}
+
+	// 수직 캡슐 두 개의 반경과 중심축 길이를 합쳐 같은 교차 계산을 재사용한다.
+	struct FPlayerContact
+	{
+		double Time = 1.;
+		FVector Normal = FVector::ZeroVector;
+
+		void Consider(FVector RelativeStart, FVector Delta, double RadiusSum, double HalfHeightSum)
+		{
+			const double Axis = HalfHeightSum - RadiusSum;
+			const double T = FirstHit(RelativeStart, Delta, RadiusSum, Axis);
+			if (T >= Time)
+			{
+				return;
+			}
+			const FVector Outward = (RelativeStart + Delta * T).GetSafeNormal2D();
+			// 이미 겹쳤다면 더 깊이 들어가는 이동만 막아 옆이나 바깥으로 빠져나갈 수 있게 한다.
+			if (Delta.Dot(Outward) < -UE_KINDA_SMALL_NUMBER)
+			{
+				Time = T;
+				Normal = Outward;
+			}
+		}
+	};
 }

@@ -106,6 +106,7 @@ bool UTargetingComponent::GetTargetLocation(FVector& Out) const
 
 bool UTargetingComponent::GetTargetForShot(FVector& Out)
 {
+	// 주기 탐색 이후 대상이 죽거나 사선이 막혔으면 발사 직전에 한 번만 다시 탐색한다.
 	if (GetTargetLocation(Out) && HasClearShot(Out))
 	{
 		return true;
@@ -151,6 +152,7 @@ void UTargetingComponent::RefreshTarget()
         FCollisionShape::MakeSphere(SearchRadius),
         QueryParams);
 
+    // 기존 대상이 유효하면 전환 비율만큼 더 가까운 후보만 허용해 잦은 조준 전환을 줄인다.
     const FEnemyTarget Existing = CurrentTarget;
     FEnemyTarget Best;
     double Limit = FMath::Square(double(SearchRadius));
@@ -161,6 +163,7 @@ void UTargetingComponent::RefreshTarget()
         Limit = FVector::DistSquared(Origin, Previous) * FMath::Square(double(TargetSwitchDistanceRatio));
     }
 
+    // Pawn 오버랩과 Mass 공간 조회의 후보를 같은 거리·시야 기준으로 비교한다.
     auto Consider = [&](const FEnemyTarget& Candidate, const FVector& Point)
     {
         const double Distance = FVector::DistSquared(Origin, Point);

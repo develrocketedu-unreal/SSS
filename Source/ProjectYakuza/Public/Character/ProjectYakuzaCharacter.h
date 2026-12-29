@@ -21,7 +21,7 @@ class AProjectYakuzaCharacter : public ABaseCharacter
 
 public:
 	/** Constructor */
-	AProjectYakuzaCharacter();
+	AProjectYakuzaCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	/** Initialization */
 	virtual void BeginPlay() override;

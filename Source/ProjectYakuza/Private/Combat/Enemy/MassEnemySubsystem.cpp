@@ -21,6 +21,7 @@ CSV_DEFINE_CATEGORY(EnemyMass, true);
 
 namespace
 {
+	// 한 셀은 200cm다. 음수 좌표에서도 원점 양쪽의 셀 폭이 같도록 내림한다.
 	FIntPoint CellOf(const FVector& P)
 	{
 		return { FMath::FloorToInt32(P.X / 200.), FMath::FloorToInt32(P.Y / 200.) };
@@ -43,6 +44,7 @@ void UMassEnemySubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Manager = Mass->GetMutableEntityManager().AsShared();
 	const UScriptStruct* Fragments[] = { FEnemySimulationFragment::StaticStruct() };
 	Archetype = Manager->CreateArchetype(Fragments);
+	// 인스턴스 애니메이션을 쓰는 개체에만 레이어별 재생 상태를 추가한다.
 	const UScriptStruct* AnimatedFragments[] = { FEnemySimulationFragment::StaticStruct(),
 		FMassRepresentationAnimationFragment::StaticStruct(),
 		FMassRepresentationAnimationBlendSpaceLayersFragment::StaticStruct() };
@@ -119,6 +121,7 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 		}
 	}
 
+	// 표시 자원 준비가 실패했을 때 보이지 않는 적이 생존 수에 남지 않도록 생성 순서를 지킨다.
 	const FMassEntityHandle Entity = Manager->CreateEntity(Def.MovementProvider ? AnimatedArchetype : Archetype);
 	auto& Enemy = Manager->GetFragmentDataChecked<FEnemySimulationFragment>(Entity);
 	Enemy.Transform = FTransform(Location);
@@ -174,11 +177,12 @@ void UMassEnemySubsystem::Remove(FMassEntityHandle Entity)
 	}
 	if (Item.VisualIndex != INDEX_NONE && Visualizer.IsValid())
 	{
-		// Explicit removal releases the animation track as well as the instance ID.
+		// 인스턴스와 연결된 애니메이션 트랙도 함께 반납한다.
 		auto Infos = Visualizer->GetVisualizationComponent().GetMutableInstanceVisualInfos();
 		Infos[Item.VisualIndex].RemoveInstance(Entity, 0.f);
 		bPendingRemoval = true;
 	}
+	// 처리 중에는 실제 파괴만 지연한다. 이 시점에는 생존 목록과 공간 인덱스에서 이미 빠져 있다.
 	if (Manager->IsEntityValid(Entity))
 	{
 		if (Manager->IsProcessing())
@@ -252,7 +256,7 @@ void UMassEnemySubsystem::Visit(const FVector& Start, const FVector& End, float 
 			}
 		}
 	};
-	// Long diagonal shots may span more empty cells than there are occupied cells.
+	// 긴 대각선 이동으로 후보 영역이 커지면 빈 셀을 순회하는 대신 사용 중인 셀을 걸러낸다.
 	if ((double(High.X) - Low.X + 1.) * (double(High.Y) - Low.Y + 1.) > Grid.Num() * 4.)
 	{
 		for (const auto& Pair : Grid)
@@ -318,7 +322,7 @@ void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 		return;
 	}
 
-	// Remove first. Orb BeginPlay may immediately award XP and invoke game callbacks.
+	// 오브의 BeginPlay에서 즉시 XP 지급과 후속 호출이 일어날 수 있어 적을 먼저 제거한다.
 	const FVector Location = Enemy->Transform.GetLocation();
 	const int32 XP = Enemy->XP;
 	UClass* Orb = Enemy->OrbClass.Get();
@@ -337,11 +341,12 @@ void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 
 void UMassEnemySubsystem::Tick(float DeltaTime)
 {
+	// 마지막 적이 사라져도 인스턴스 삭제 요청을 반영할 때까지 표시 단계를 한 번 더 실행한다.
 	if ((Active.IsEmpty() && !bPendingRemoval) || DeltaTime <= 0 || GetWorld()->IsPaused() || GetWorld()->bIsTearingDown)
 	{
 		return;
 	}
-	// Synchronous game-thread execution keeps navigation and the spatial index in one phase.
+	// 추적이 갱신한 위치와 공간 인덱스를 같은 프레임의 표시 단계에서 사용한다.
 	{
 		CSV_SCOPED_TIMING_STAT(EnemyMass, Chase);
 		UE::Mass::FProcessingContext Context(*Manager, DeltaTime);

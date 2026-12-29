@@ -14,6 +14,7 @@ class AMassVisualizer;
 struct FMassEnemyDefinition;
 struct FEnemyStatScaling;
 
+// 일반 적의 위치·체력·이동 상태 원본이다. 표시용 메시에서 게임 상태를 역산하지 않는다.
 USTRUCT()
 struct FEnemySimulationFragment : public FMassFragment
 {
@@ -89,6 +90,7 @@ private:
 	FEnemySimulationFragment* Find(FMassEntityHandle Entity) const;
 	void Remove(FMassEntityHandle Entity);
 	void MoveCell(FMassEntityHandle Entity, const FVector& Position);
+	// 엔티티별 표시 자원과 공간 인덱스다. 개별 메시와 인스턴스 중 하나만 사용한다.
 	struct FPresentation
 	{
 		FIntPoint Cell;
@@ -99,6 +101,7 @@ private:
 	};
 	TMap<FMassEntityHandle, FPresentation> Active;
 	TMap<FIntPoint, TArray<FMassEntityHandle>> Grid;
+	// 중심점만 저장한 셀에서도 큰 적을 놓치지 않도록 조회 범위를 넓히는 보수적 상한이다.
 	float MaxRadius = 0;
 	TSharedPtr<FMassEntityManager> Manager;
 	FMassArchetypeHandle Archetype;

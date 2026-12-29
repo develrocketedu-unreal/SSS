@@ -7,6 +7,33 @@
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayerMassContactTest, "ProjectYakuza.Wave.PlayerMassContact",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FPlayerMassContactTest::RunTest(const FString& Parameters)
+{
+	EnemySweep::FPlayerContact Hit;
+	const FVector Fast(1000, 0, 0);
+	// 먼 적을 먼저 방문해도 실제 이동 경로에서 가장 먼저 만나는 캡슐이 우선이다.
+	Hit.Consider({-700,0,0}, Fast, 84, 192);
+	Hit.Consider({-500,0,0}, Fast, 84, 192);
+	TestEqual(TEXT("Nearest capsule wins across a long frame"), Hit.Time, 0.416);
+	TestTrue(TEXT("Head-on movement stops"), FVector::VectorPlaneProject(Fast, Hit.Normal).IsNearlyZero());
+	Hit = {};
+	Hit.Consider({-80,0,0}, {-10,0,0}, 84, 192);
+	Hit.Consider({-84,0,0}, {0,10,0}, 84, 192);
+	Hit.Consider({-500,0,193}, Fast, 84, 192);
+	TestEqual(TEXT("Escape, tangent and different floor pass"), Hit.Time, 1.);
+	Hit.Consider({-80,0,0}, {10,10,0}, 84, 192);
+	TestEqual(TEXT("Cannot deepen overlap"), Hit.Time, 0.);
+	const FVector Slide = FVector::VectorPlaneProject(FVector(10,10,0), Hit.Normal);
+	TestEqual(TEXT("Slide retains tangent"), Slide, FVector(0,10,0));
+	Hit = {};
+	Hit.Consider({0,-89,0}, Slide, 84, 192);
+	TestEqual(TEXT("Second enemy blocks slide"), Hit.Time, 0.5);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMassEnemyTest, "ProjectYakuza.Wave.MassEnemy",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 

@@ -76,7 +76,7 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 			FCollisionShape::MakeSphere(Projectile.CollisionRadius),
 			QueryParams);
 		
-		// Give coincident world hits priority, including walls at the end of the segment.
+		// 월드와 Mass의 첫 충돌 시각을 비교한다. 같은 시각이면 벽을 포함한 월드 충돌을 우선한다.
 		if (auto* Mass = World->GetSubsystem<UMassEnemySubsystem>())
 		{
 			const auto Entity = Mass->Sweep(Start, End, Projectile.CollisionRadius, bHit ? HitResult.Time : 2.);
@@ -87,6 +87,7 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 				const auto* Source = Cast<IAbilitySystemInterface>(SourceActor);
 				if (Source && IsValid(Source->GetAbilitySystemComponent()) && HitProjectile.DamageEffectClass.IsValid())
 				{
+					// Mass 일반 적은 ASC가 없어 기본탄의 수치 피해만 적용한다.
 					Mass->Damage(Entity, HitProjectile.Damage);
 				}
 				continue;

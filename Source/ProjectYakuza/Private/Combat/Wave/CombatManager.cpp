@@ -327,6 +327,7 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 	while (Attempts > 0 && SpawnBudget >= 1 && Normal < Cap && Total < AEnemySpawner::HardMaxAliveEnemies)
 	{
 		--Attempts;
+		// 일반 적의 생성 방식은 선택된 항목이 정한다. 보스의 Actor 사망 추적과는 분리한다.
 		const int32 Entry = Wave.SelectEntry(FMath::FRand());
 		if (!Wave.EnemyEntries.IsValidIndex(Entry)
 			|| !EnemySpawner->TrySpawnEnemy(Wave.EnemyEntries[Entry], this, Scaling).IsSet()

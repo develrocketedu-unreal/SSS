@@ -23,7 +23,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Targeting")
 	AEnemyCharacter* GetCurrentTarget() const;
 
-	// Actor getters return null for Mass. Position is shared by both paths.
+	// Mass 대상은 Actor 조회 시 null을 반환하므로 공통 조준에는 위치 조회를 사용한다.
 	bool GetTargetLocation(FVector& Out) const;
 	bool GetTargetForShot(FVector& Out);
 

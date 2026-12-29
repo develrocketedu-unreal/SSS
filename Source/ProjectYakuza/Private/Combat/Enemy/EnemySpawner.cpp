@@ -1,6 +1,7 @@
 ﻿#include "Combat/Enemy/EnemySpawner.h"
 
 #include "Character/EnemyCharacter.h"
+#include "Combat/Enemy/EnemyNavigation.h"
 #include "Combat/Wave/CombatManager.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
@@ -64,6 +65,7 @@ void AEnemySpawner::ReleaseManager(ACombatManager* Manager)
 int32 AEnemySpawner::GetAliveEnemyCount() const
 {
 	const auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>();
+	// 두 생성 방식이 하나의 생존 상한을 공유하므로 보스와 일반 적을 모두 센다.
 	int32 Count = Mass ? Mass->Count() : 0;
 
 	for (const TWeakObjectPtr<AEnemyCharacter>& Enemy : AliveEnemies)
@@ -220,6 +222,17 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
             continue;
         }
 
+        // 경계 보정 이후의 위치로 거리, 바닥, 경로, 점유를 모두 검사한다.
+        if (Entry.bUseMass && EnemyNavigation::IsBlockedStart(*NavData, CandidateNavLocation))
+        {
+            FNavLocation Inside;
+            if (!EnemyNavigation::FindInset(*NavData, CandidateNavLocation, Inside))
+            {
+                continue;
+            }
+            CandidateNavLocation = Inside;
+        }
+
         // 2. NavMesh 보정 후 스폰 거리 재검사
         const double DistanceSquared = FVector::DistSquared2D(PlayerLocation, CandidateNavLocation.Location);
 
@@ -281,6 +294,7 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
         }
 
         // 6. 충돌하지 않는 경우에만 실제 스폰
+        // 월드 충돌 검사에 잡히지 않는 Mass 캡슐도 Actor와 Mass 양쪽의 스폰 자리를 차지한다.
         if (Mass && Mass->Overlaps(SpawnLocation, CapsuleRadius, CapsuleHalfHeight))
         {
             continue;

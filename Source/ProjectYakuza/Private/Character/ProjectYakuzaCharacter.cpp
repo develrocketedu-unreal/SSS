@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Character/ProjectYakuzaCharacter.h"
+#include "Character/YakuzaPlayerMovementComponent.h"
 #include "Character/EnemyCharacter.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Camera/CameraComponent.h"
@@ -16,7 +17,8 @@
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Combat/Targeting/TargetingComponent.h"
 
-AProjectYakuzaCharacter::AProjectYakuzaCharacter()
+AProjectYakuzaCharacter::AProjectYakuzaCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UYakuzaPlayerMovementComponent>(CharacterMovementComponentName))
 {
 	// Set size for player capsule
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
@@ -130,6 +132,7 @@ void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+// 기존 BP의 Actor 조회를 유지한다. Mass까지 포함한 조준 여부는 IsCombatAiming에서 판단한다.
 AActor* AProjectYakuzaCharacter::GetCombatTarget() const
 {
 	return TargetingComponent ? TargetingComponent->GetCurrentTarget() : nullptr;

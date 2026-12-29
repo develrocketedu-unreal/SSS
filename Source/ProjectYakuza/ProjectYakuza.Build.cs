@@ -17,6 +17,7 @@ public class ProjectYakuza : ModuleRules
 			"EnhancedInput",
 			"AIModule",
 			"NavigationSystem",
+			// 공개 대상 타입에 필요한 엔티티 핸들만 노출하고 실행과 표현 모듈은 내부에서 사용한다.
 			"MassCore",
 			"StateTreeModule",
 			"GameplayStateTreeModule",

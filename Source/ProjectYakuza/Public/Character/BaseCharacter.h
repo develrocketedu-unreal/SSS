@@ -15,7 +15,8 @@ class PROJECTYAKUZA_API ABaseCharacter : public ACharacter, public IAbilitySyste
 	GENERATED_BODY()
 
 public:
-	ABaseCharacter();
+	// 파생 캐릭터가 기본 이동 컴포넌트의 이름을 유지하면서 구현 클래스만 교체할 수 있게 전달한다.
+	ABaseCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 
