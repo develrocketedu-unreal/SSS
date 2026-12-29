@@ -533,3 +533,95 @@ bool FWeaponMods::TryBuildFireDirections(const FVector& BaseDirection, TArray<FV
 
 	return true;
 }
+
+bool FWeaponMods::TryGetProjectileDamage(int32 ProjectileIndex,float CommonDamage,float& OutDamage) const
+{
+	// 기존 발사 방향 계산과 동일한 최대 탄환 수 제한을 적용한다.
+	// 기본 탄환 1발을 합산하기 전에 정수 오버플로를 방지한다.
+	if (ExtraProjectiles < 0 || ExtraProjectiles >= MaxProjectilesPerShot)
+	{
+		return false;
+	}
+
+	const int32 ProjectileCount = 1 + ExtraProjectiles;
+
+	// 실제 발사 방향 배열의 유효한 인덱스만 허용한다.
+	if (ProjectileIndex < 0 || ProjectileIndex >= ProjectileCount)
+	{
+		return false;
+	}
+
+	// 비정상적인 확산각에 따른 기본 탄환 판정 오류를 방지한다.
+	if (!IsValidWeaponValue(SpreadAngle,EWeaponValueRule::SpreadAngle))
+	{
+		return false;
+	}
+
+	// 전체 피해 배율이 적용된 공통 피해량과
+	// 추가 탄환 피해 배율은 모두 유한한 양수여야 한다.
+	if (!IsValidWeaponValue(CommonDamage,EWeaponValueRule::PositiveMultiplier)
+		|| !IsValidWeaponValue(ExtraDamageMultiplier,EWeaponValueRule::PositiveMultiplier))
+	{
+		return false;
+	}
+
+	// 기본적으로 모든 탄환에 추가 탄환 피해 배율을 적용한다.
+	// 기본 탄환으로 판정된 경우에만 아래에서 배율을 변경한다.
+	float ProjectileMultiplier = ExtraDamageMultiplier;
+
+	// 단일 발사, 직선 다중 발사, 전방위 발사는
+	// 첫 번째 탄환이 기본 조준 방향을 담당한다.
+	if (ProjectileCount == 1 || SpreadAngle == 0.0f || SpreadAngle == 360.0f)
+	{
+		if (ProjectileIndex == 0)
+		{
+			ProjectileMultiplier = 1.0f;
+		}
+	}
+	// 일반 홀수 발사는 중앙 인덱스에
+	// 기본 조준 방향의 탄환이 정확히 하나 존재한다.
+	else if (ProjectileCount % 2 != 0)
+	{
+		const int32 CenterIndex = ProjectileCount / 2;
+
+		if (ProjectileIndex == CenterIndex)
+		{
+			ProjectileMultiplier = 1.0f;
+		}
+	}
+	// 일반 짝수 발사는 정확한 중앙 탄환이 존재하지 않는다.
+	// 좌우 중앙 탄환에 기본 탄환과 추가 탄환의 피해를
+	// 균등하게 배분하여 대칭성과 총 피해량을 유지한다.
+	else
+	{
+		const int32 RightCenterIndex = ProjectileCount / 2;
+		const int32 LeftCenterIndex = RightCenterIndex - 1;
+
+		if (ProjectileIndex == LeftCenterIndex ||
+			ProjectileIndex == RightCenterIndex)
+		{
+			// (1 + 추가 탄환 배율) / 2
+			// 각각 절반으로 계산하여 중간 덧셈의 오버플로를 방지한다.
+			ProjectileMultiplier =
+				0.5f + ExtraDamageMultiplier * 0.5f;
+		}
+	}
+
+	// 공통 피해량에는 이미 전체 무기 개조 피해 배율이 적용되어 있다.
+	// 탄환별 배율만 추가 적용하여 중복 곱연산을 방지한다.
+	const float FinalDamage =
+		CommonDamage * ProjectileMultiplier;
+
+	// 곱연산 결과의 오버플로, 언더플로 및 비정상 값을 차단한다.
+	if (!IsValidWeaponValue(
+		FinalDamage,
+		EWeaponValueRule::PositiveMultiplier))
+	{
+		return false;
+	}
+
+	// 모든 계산과 검증에 성공한 경우에만 출력값을 변경한다.
+	OutDamage = FinalDamage;
+
+	return true;
+}

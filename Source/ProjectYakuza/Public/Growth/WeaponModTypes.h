@@ -104,6 +104,22 @@ struct PROJECTYAKUZA_API FWeaponMods
 	 * @return 발사 방향 계산 성공 여부
 	 */
 	bool TryBuildFireDirections(const FVector& BaseDirection, TArray<FVector>& OutDirections) const;
+
+	/**
+	 * 발사 방향 배열의 인덱스를 기준으로 탄환별 최종 피해량을 계산한다.
+	 *
+	 * 단일 탄환과 기본 조준 방향의 탄환은 공통 피해량을 유지하고,
+	 * 나머지 탄환에는 추가 탄환 피해 배율을 적용한다.
+	 *
+	 * 일반 짝수 발사는 중앙 두 탄환에 피해량을 균등하게 배분한다.
+	 * 계산에 실패하면 기존 출력값을 변경하지 않는다.
+	 *
+	 * @param ProjectileIndex 발사 방향 배열의 인덱스
+	 * @param CommonDamage 전체 무기 개조 피해 배율이 적용된 공통 피해량
+	 * @param OutDamage 계산된 개별 탄환의 최종 피해량
+	 * @return 탄환별 피해량 계산 성공 여부
+	 */
+	bool TryGetProjectileDamage(int32 ProjectileIndex,float CommonDamage,float& OutDamage) const;
 };
 
 /**
