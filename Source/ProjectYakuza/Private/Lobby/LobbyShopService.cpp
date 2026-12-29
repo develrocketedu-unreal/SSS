@@ -13,6 +13,26 @@ const ULobbyUpgradeDataAsset* FLobbyShopService::GetCatalog()
 	return Path.IsEmpty() ? nullptr : LoadObject<ULobbyUpgradeDataAsset>(nullptr, *Path);
 }
 
+const FLobbyUpgradeRow* FLobbyShopService::FindUniqueUpgrade(const ULobbyUpgradeDataAsset& Catalog, const FGameplayTag& UpgradeTag)
+{
+	const FLobbyUpgradeRow* Match = nullptr;
+	for (const FDataTableRowHandle& Handle : Catalog.UpgradeRows)
+	{
+		const FLobbyUpgradeRow* const Row = Handle.GetRow<FLobbyUpgradeRow>(TEXT("Lobby upgrade catalog"));
+		if (!Row || Row->UpgradeTag != UpgradeTag)
+		{
+			continue;
+		}
+		if (Match)
+		{
+			UE_LOG(LogProjectYakuza, Warning, TEXT("Duplicate lobby upgrade '%s' in '%s'."), *UpgradeTag.ToString(), *Catalog.GetPathName());
+			return nullptr;
+		}
+		Match = Row;
+	}
+	return Match;
+}
+
 ELobbyShopResult FLobbyShopService::Purchase(UProjectYakuzaProfileSubsystem& Profile, FGameplayTag UpgradeTag)
 {
 	int64 Balance = 0;
@@ -28,22 +48,7 @@ ELobbyShopResult FLobbyShopService::Purchase(UProjectYakuzaProfileSubsystem& Pro
 	}
 
 	const ULobbyUpgradeDataAsset* const Catalog = GetCatalog();
-	const FLobbyUpgradeRow* Offer = nullptr;
-	if (Catalog)
-	{
-		for (const FDataTableRowHandle& Handle : Catalog->UpgradeRows)
-		{
-			const FLobbyUpgradeRow* const Row = Handle.GetRow<FLobbyUpgradeRow>(TEXT("Lobby shop purchase"));
-			if (Row && Row->UpgradeTag == UpgradeTag)
-			{
-				if (Offer)
-				{
-					return ELobbyShopResult::UpgradeUnavailable;
-				}
-				Offer = Row;
-			}
-		}
-	}
+	const FLobbyUpgradeRow* const Offer = Catalog ? FindUniqueUpgrade(*Catalog, UpgradeTag) : nullptr;
 
 	if (!Offer || Offer->Levels.IsEmpty())
 	{
