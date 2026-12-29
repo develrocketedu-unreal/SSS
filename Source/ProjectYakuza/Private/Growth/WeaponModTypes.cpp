@@ -1,15 +1,17 @@
 ﻿#include "Growth/WeaponModTypes.h"
+#include "Curves/RealCurve.h"
 
 #if WITH_EDITOR
 
 #include "Misc/DataValidation.h"
-#include "Curves/RealCurve.h"
+
+#endif
 
 namespace
 {
 	/**
 	 * 무기 개조 필드별 수치 검증 규칙.
-	 * 에디터의 데이터 유효성 검사에서만 사용한다.
+	 * 에디터 데이터 검증과 런타임 수치 계산에서 공통으로 사용한다.
 	 */
 	enum class EWeaponValueRule : uint8
 	{
@@ -60,6 +62,45 @@ namespace
 	}
 
 	/**
+	 * 고정값 또는 CurveTable에서 지정된 강화 단계의 수치를 계산한다.
+	 * 필드별 허용 범위 검사는 호출하는 쪽에서 수행한다.
+	 */
+	bool EvaluateWeaponField(const FScalableFloat& Field, int32 Rank, float& OutValue)
+	{
+		// 강화 단계와 기본값의 유효성을 확인한다.
+		if (Rank < 1 || !FMath::IsFinite(Field.Value))
+		{
+			return false;
+		}
+
+		// 고정값과 불완전한 커브 참조를 구분한다.
+		const bool bHasCurveSource = Field.Curve.CurveTable != nullptr || Field.RegistryType.IsValid();
+
+		const bool bHasRowName = !Field.Curve.RowName.IsNone();
+
+		if (bHasCurveSource != bHasRowName)
+		{
+			return false;
+		}
+
+		float Value = 0.0f;
+		const FRealCurve* EvaluatedCurve = nullptr;
+
+		// FScalableFloat의 기존 강화 단계별 계산을 재사용한다.
+		if (!Field.EvaluateCurveAtLevel(Value, EvaluatedCurve, static_cast<float>(Rank),
+			TEXT("FWeaponModRow::Evaluate"), false))
+		{
+			return false;
+		}
+
+		OutValue = Value;
+
+		return true;
+	}
+
+#if WITH_EDITOR
+
+	/**
 	 * 무기 개조 필드의 기본값과 CurveTable 참조를 검증하고,
 	 * 최초 강화 단계의 실제 계산 결과를 확인한다.
 	 *
@@ -96,21 +137,18 @@ namespace
 			return false;
 		}
 
+		// 런타임과 동일한 계산 함수를 사용하여
+		// 최초 강화 단계의 무기 개조 수치를 계산한다.
 		float Value = 0.0f;
-		const FRealCurve* EvaluatedCurve = nullptr;
 
-		// 고정값과 CurveTable 기반 수치를 동일한 방식으로 계산한다.
-		// 최초 강화 단계는 1단계로 설정한다.
-		const bool bEvaluated = Field.EvaluateCurveAtLevel(Value, EvaluatedCurve,1.0f, FieldName, false);
-
-		if (!bEvaluated)
+		if (!EvaluateWeaponField(Field, 1, Value))
 		{
 			Context.AddError(FText::FromString(FString::Printf(TEXT("%s: 1단계 수치를 계산할 수 없습니다."), FieldName)));
 
 			return false;
 		}
 
-		// 커브 계산이 완료된 실제 적용 수치를 검증한다.
+		// 계산된 실제 수치가 필드별 허용 범위를 만족하는지 검증한다.
 		if (!IsValidWeaponValue(Value, Rule))
 		{
 			const TCHAR* RuleDescription = TEXT("");
@@ -141,7 +179,10 @@ namespace
 
 		return true;
 	}
+#endif // WITH_EDITOR
 }
+
+#if WITH_EDITOR
 
 EDataValidationResult FWeaponModRow::IsDataValid(FDataValidationContext& Context) const
 {
@@ -174,3 +215,56 @@ EDataValidationResult FWeaponModRow::IsDataValid(FDataValidationContext& Context
 }
 
 #endif // WITH_EDITOR
+
+bool FWeaponModRow::Evaluate(int32 Rank, FWeaponMods& OutMods) const
+{
+	// 무기 개조 강화 단계는 1부터 시작한다.
+	if (Rank < 1)
+	{
+		return false;
+	}
+
+	// 일부 필드의 계산이 실패하더라도 기존 출력 데이터가
+	// 변경되지 않도록 임시 결과에 저장한다.
+	FWeaponMods Result;
+
+	// 강화 단계별 수치 계산과 필드별 유효성 검사를 수행한다.
+	const auto EvaluateValue = [Rank](const FScalableFloat& Field, EWeaponValueRule Rule, float& OutValue)
+	{
+		return EvaluateWeaponField(Field, Rank, OutValue) && IsValidWeaponValue(OutValue, Rule);
+	};
+
+	// 추가 탄환 수와 관통 횟수는 정수 변환 전에
+	// 소수점 및 int32 허용 범위를 검증한다.
+	float ExtraProjectileValue = 0.0f;
+	float PierceValue = 0.0f;
+
+	if (!EvaluateValue(ExtraProjectiles, EWeaponValueRule::NonNegativeInteger, ExtraProjectileValue)
+		|| !EvaluateValue(PierceCount, EWeaponValueRule::NonNegativeInteger, PierceValue))
+	{
+		return false;
+	}
+
+	Result.ExtraProjectiles = static_cast<int32>(ExtraProjectileValue);
+	Result.PierceCount = static_cast<int32>(PierceValue);
+
+	// 전체 탄환 확산각을 계산한다.
+	if (!EvaluateValue(SpreadAngle, EWeaponValueRule::SpreadAngle, Result.SpreadAngle))
+	{
+		return false;
+	}
+
+	// 투사체 피해량, 이동 속도, 사거리 및 충돌 반경 배율을 계산한다.
+	if (!EvaluateValue(DamageMultiplier, EWeaponValueRule::PositiveMultiplier, Result.DamageMultiplier)
+		|| !EvaluateValue(SpeedMultiplier, EWeaponValueRule::PositiveMultiplier, Result.SpeedMultiplier)
+		|| !EvaluateValue(RangeMultiplier, EWeaponValueRule::PositiveMultiplier, Result.RangeMultiplier)
+		|| !EvaluateValue(RadiusMultiplier, EWeaponValueRule::PositiveMultiplier, Result.RadiusMultiplier))
+	{
+		return false;
+	}
+
+	// 모든 필드의 계산 및 검증에 성공한 경우에만 결과를 반영한다.
+	OutMods = Result;
+
+	return true;
+}

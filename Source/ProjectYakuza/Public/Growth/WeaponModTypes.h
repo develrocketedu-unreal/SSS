@@ -97,6 +97,19 @@ struct PROJECTYAKUZA_API FWeaponModRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
 	FScalableFloat PierceCount = FScalableFloat(0.0f);
 
+	/**
+	 * 지정된 강화 단계의 무기 개조 수치를 계산한다.
+	 *
+	 * 고정값과 CurveTable 기반 수치를 모두 지원한다.
+	 * 모든 필드의 계산 및 검증에 성공한 경우에만
+	 * 출력 데이터에 최종 결과를 반영한다.
+	 *
+	 * @param Rank 계산할 증강 강화 단계. 1 이상이어야 한다.
+	 * @param OutMods 계산에 성공한 무기 개조 결과
+	 * @return 모든 무기 개조 수치의 계산 및 검증 성공 여부
+	 */
+	bool Evaluate(int32 Rank, FWeaponMods& OutMods) const;
+
 #if WITH_EDITOR
 	/**
 	 * 무기 개조 데이터의 기본값과 CurveTable 참조를 검증한다.
