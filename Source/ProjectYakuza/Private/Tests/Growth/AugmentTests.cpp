@@ -9,6 +9,12 @@
 #include "GameplayEffect.h"
 #include "Curves/RichCurve.h"
 
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#include "Abilities/GameplayAbility.h"
+#include "AbilitySystem/Abilities/GA_BasicFire.h"
+#endif
+
 // 증강 자동화 테스트에서만 사용하는 임시 데이터 생성 함수.
 // 실제 게임의 데이터테이블 및 에셋은 변경하지 않는다.
 namespace AugmentTest
@@ -28,6 +34,56 @@ namespace AugmentTest
 
         return Row;
     }
+
+#if WITH_EDITOR
+
+    /**
+     * 패시브 데이터 유효성 검사에 사용할 기본 행을 생성한다.
+     *
+     * 기존 일반 증강 생성 함수를 재사용하고,
+     * 표시 정보 누락으로 인한 불필요한 검증 실패를 방지한다.
+     */
+    static FAugmentRow MakeValidationRow()
+    {
+        FAugmentRow Row = MakeNormal(EAugmentGrade::Bronze);
+
+        // 공통 표시 정보 검사를 통과할 수 있도록 설정한다.
+        Row.DisplayName = FText::FromString(TEXT("테스트 증강"));
+        Row.EffectLabel = FText::FromString(TEXT("공격속도 증가"));
+        Row.Description = FText::FromString(TEXT("테스트용 패시브 증강입니다."));
+
+        // CurveTable 없이 고정 수치로 검증한다.
+        Row.Magnitude.Value = 1.2f;
+
+        return Row;
+    }
+
+    /**
+     * 증강 데이터의 유효성 검사 결과와 오류 개수를 검증한다.
+     *
+     * 각 검사마다 독립적인 Context를 생성하여
+     * 이전 검사에서 발생한 오류가 누적되지 않도록 한다.
+     */
+    static bool VerifyValidation(FAutomationTestBase& Test,const TCHAR* CaseName,const FAugmentRow& Row,
+        EDataValidationResult ExpectedResult,uint32 ExpectedErrors)
+    {
+        FDataValidationContext Context;
+
+        // 실제 게임에서 사용하는 데이터 유효성 검사를 실행한다.
+        const EDataValidationResult Result = Row.IsDataValid(Context);
+
+        // 예상한 검증 결과와 실제 결과를 비교한다.
+        const bool bResultMatches = Test.TestTrue(FString::Printf(TEXT("%s - 유효성 검사 결과"), CaseName),
+            Result == ExpectedResult);
+
+        // 의도하지 않은 검증 오류가 추가로 발생하는지도 확인한다.
+        const bool bErrorCountMatches = Test.TestEqual(FString::Printf(TEXT("%s - 오류 개수"), CaseName),
+            Context.GetNumErrors(),ExpectedErrors);
+
+        return bResultMatches && bErrorCountMatches;
+    }
+
+#endif // WITH_EDITOR
 
     /**
      * 후보 보충 검증용 대체 보상 데이터를 생성한다.
@@ -1050,7 +1106,198 @@ bool FAugmentCardDataTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+#if WITH_EDITOR
 
+/**
+ * 지속형 패시브 증강의 GameplayEffect 설정을 검증한다.
+ *
+ * 실제 프로젝트의 GameplayEffect 에셋을 사용하여
+ * 지속 방식 및 SetByCaller 설정 오류를 검출한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentPassiveEffectValidationTest,"ProjectYakuza.Growth.Augment.PassiveEffectValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
+bool FAugmentPassiveEffectValidationTest::RunTest(const FString& Parameters)
+{
+    // 기존 공격속도 증가 패시브 효과를 불러온다.
+    UClass* PassiveEffect = LoadClass<UGameplayEffect>(nullptr,
+        TEXT("/Game/Game/Gameplay/Growth/Effects/GE_AttackSpeed_Boost.GE_AttackSpeed_Boost_C"));
+
+    // 즉시 회복 효과를 잘못된 지속 방식 검증에 활용한다.
+    UClass* InstantEffect = LoadClass<UGameplayEffect>(nullptr,
+        TEXT("/Game/Game/Gameplay/Growth/Effects/GE_EmergencyRepair.GE_EmergencyRepair_C"));
+
+    // 기간제 공격속도 효과를 검증에 활용한다.
+    UClass* DurationEffect = LoadClass<UGameplayEffect>(nullptr,
+        TEXT("/Game/Game/Gameplay/Growth/Effects/GE_StimPack.GE_StimPack_C"));
+
+    if (!TestNotNull(TEXT("지속형 GE 로드"), PassiveEffect))
+    {
+        return false;
+    }
+
+    if (!TestNotNull(TEXT("즉시 적용 GE 로드"), InstantEffect))
+    {
+        return false;
+    }
+
+    if (!TestNotNull(TEXT("기간제 GE 로드"), DurationEffect))
+    {
+        return false;
+    }
+
+    // 정상적인 지속형 패시브 데이터를 준비한다.
+    FAugmentRow ValidRow = AugmentTest::MakeValidationRow();
+
+    ValidRow.EffectClass = PassiveEffect;
+    ValidRow.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+    bool bPassed = true;
+
+    // 1. Infinite GE와 일치하는 태그는 정상 등록되어야 한다.
+    bPassed &= AugmentTest::VerifyValidation(*this,TEXT("정상 지속형 패시브"),ValidRow,EDataValidationResult::Valid,0);
+
+    // 2. Instant GE는 지속형 패시브로 등록할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.EffectClass = InstantEffect;
+
+        // 지속 방식만 검증하도록 실제 GE에 맞는 태그를 지정한다.
+        Row.MagnitudeTag = AugmentTags::HealAmount;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("Instant GE 등록 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 3. 기간제 GE는 지속형 패시브로 등록할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.EffectClass = DurationEffect;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("Duration GE 등록 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 4. SetByCaller 태그가 누락된 데이터를 차단한다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.MagnitudeTag = FGameplayTag();
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("MagnitudeTag 누락 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 5. GE와 데이터테이블의 태그가 서로 다른 경우를 차단한다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.MagnitudeTag = AugmentTags::MaxHealthBonus;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("SetByCaller 태그 불일치 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    AddInfo(FString::Printf(TEXT("[PassiveEffectValidation] Cases=5 | Passed=%s"),bPassed ? TEXT("True") : TEXT("False")));
+
+    return bPassed;
+}
+
+/**
+ * 조건부 패시브 증강의 GameplayAbility 설정을 검증한다.
+ *
+ * GA와 GE의 중복 등록 및 유효하지 않은 Ability 지급을
+ * 데이터 검증 단계에서 차단하는지 확인한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentPassiveAbilityValidationTest,"ProjectYakuza.Growth.Augment.PassiveAbilityValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentPassiveAbilityValidationTest::RunTest(const FString& Parameters)
+{
+    // 아직 패시브 전용 GA가 없으므로 프로젝트에 존재하는
+    // 구체 GameplayAbility 클래스를 구조 검증용으로 재사용한다.
+    UClass* ValidAbility = LoadClass<UGameplayAbility>(nullptr,
+        TEXT("/Game/Game/AbilitySystem/Abilities/GA_BasicFire_Player.GA_BasicFire_Player_C"));
+
+    if (!TestNotNull(TEXT("구체 GameplayAbility 로드"), ValidAbility))
+    {
+        return false;
+    }
+
+    // 테스트 대상이 실제 구체 클래스인지 확인한다.
+    if (!TestFalse(TEXT("구체 GA의 추상 클래스 여부"),
+        ValidAbility->HasAnyClassFlags(CLASS_Abstract)))
+    {
+        return false;
+    }
+
+    // 프로젝트의 기존 추상 GameplayAbility 클래스를 이용한다.
+    UClass* AbstractAbility = UGA_BasicFire::StaticClass();
+
+    if (!TestTrue(TEXT("추상 GA 검증 대상 확인"),
+        AbstractAbility->HasAnyClassFlags(CLASS_Abstract)))
+    {
+        return false;
+    }
+
+    // GA와 GE의 동시 지정 오류 검증에 사용한다.
+    UClass* PassiveEffect = LoadClass<UGameplayEffect>(nullptr,
+        TEXT("/Game/Game/Gameplay/Growth/Effects/GE_AttackSpeed_Boost.GE_AttackSpeed_Boost_C"));
+
+    if (!TestNotNull(TEXT("패시브 GE 로드"), PassiveEffect))
+    {
+        return false;
+    }
+
+    FAugmentRow ValidRow = AugmentTest::MakeValidationRow();
+
+    ValidRow.AbilityClass = ValidAbility;
+
+    bool bPassed = true;
+
+    // 1. 구체 GameplayAbility만 지정된 패시브는 허용한다.
+    bPassed &= AugmentTest::VerifyValidation(*this,TEXT("정상 조건부 패시브"),ValidRow,EDataValidationResult::Valid,0);
+
+    // 2. GA와 GE가 모두 없는 패시브는 차단한다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.AbilityClass = nullptr;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GA 및 GE 미지정 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 3. GA와 GE를 동시에 지정할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.EffectClass = PassiveEffect;
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GA 및 GE 중복 지정 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 4. 추상 GameplayAbility는 직접 지급할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.AbilityClass = AbstractAbility;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("추상 GameplayAbility 등록 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    // 5. GA 전용 패시브 행에 GE용 태그를 지정할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GA 전용 패시브의 MagnitudeTag 지정 차단"),Row,EDataValidationResult::Invalid,1);
+    }
+
+    AddInfo(FString::Printf(TEXT("[PassiveAbilityValidation] Cases=5 | Passed=%s"),bPassed ? TEXT("True") : TEXT("False")));
+
+    return bPassed;
+}
+
+#endif // WITH_EDITOR
 
 #endif // WITH_DEV_AUTOMATION_TESTS
