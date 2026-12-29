@@ -5,6 +5,7 @@
 #include "Engine/DataTable.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Growth/XPOrb.h"
 #include "ProjectYakuza.h"
 
 bool UXPDropSubsystem::DoesSupportWorldType(EWorldType::Type WorldType) const
@@ -56,6 +57,8 @@ void UXPDropSubsystem::Deinitialize()
 	// 월드 종료 시 기존 경험치 드롭 데이터를 정리한다.
 	XPDropCache.Empty();
 
+	XPOrbClass = nullptr;
+
 	Super::Deinitialize();
 }
 
@@ -69,6 +72,42 @@ void UXPDropSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	{
 		RegisterEnemy(*It);
 	}
+}
+
+bool UXPDropSubsystem::ConfigureDrops(UDataTable* InDropTable,TSubclassOf<AXPOrb> InOrbClass)
+{
+	// 유효하지 않은 오브 클래스는 등록하지 않는다.
+	if (!IsValid(InOrbClass.Get()))
+	{
+		UE_LOG(LogProjectYakuza, Warning,TEXT("[XPDrop] Invalid XP orb class."));
+
+		return false;
+	}
+
+	// 추상 클래스는 실제 액터로 생성할 수 없다.
+	if (InOrbClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		UE_LOG(LogProjectYakuza, Warning,TEXT("[XPDrop] Abstract XP orb class."));
+
+		return false;
+	}
+
+	// 기존 캐시 구축 함수를 재사용한다.
+	// 구축 실패 시 기존 캐시와 오브 클래스를 유지한다.
+	if (!BuildDropCache(InDropTable))
+	{
+		UE_LOG(LogProjectYakuza, Warning,TEXT("[XPDrop] Failed to build drop cache. Table=%s"),*GetNameSafe(InDropTable));
+
+		return false;
+	}
+
+	// 모든 검증이 완료된 이후 오브 클래스를 적용한다.
+	XPOrbClass = InOrbClass;
+
+	UE_LOG(LogProjectYakuza, Log,TEXT("[XPDrop] Configured | Table=%s | Orb=%s | Entries=%d"),
+		*GetNameSafe(InDropTable),*GetNameSafe(XPOrbClass.Get()),XPDropCache.Num());
+
+	return true;
 }
 
 bool UXPDropSubsystem::BuildDropCache(const UDataTable* InDropTable)
@@ -220,7 +259,32 @@ void UXPDropSubsystem::HandleEnemyDeath(AEnemyCharacter* Enemy)
 
 #endif
 
-	// 경험치 드롭 연동 전에 사망 이벤트 수신 여부를 검증한다.
-	UE_LOG(LogProjectYakuza,Log,TEXT("[XPDrop] Enemy death received | Enemy=%s | Class=%s"),
-		*Enemy->GetName(),*Enemy->GetClass()->GetName());
+	// 드롭 설정이 완료되지 않은 월드에서는 생성하지 않는다.
+	if (!IsValid(XPOrbClass.Get()))
+	{
+		return;
+	}
+
+	int32 XPAmount = 0;
+
+	// 데이터테이블에 등록된 몬스터만 경험치를 지급한다.
+	if (!TryGetXPAmount(Enemy->GetClass(), XPAmount))
+	{
+		return;
+	}
+
+	// 몬스터가 제거되기 전에 사망 위치를 확보한다.
+	const FVector DropLocation = Enemy->GetActorLocation();
+
+	// 기존 경험치 오브 공통 생성 함수를 재사용한다.
+	// 생성 직후 플레이어가 즉시 획득하는 경우도 성공으로 처리한다.
+	if (!AXPOrb::TrySpawn(GetWorld(),XPOrbClass,DropLocation,XPAmount))
+	{
+		UE_LOG(LogProjectYakuza, Warning,TEXT("[XPDrop] Failed to spawn XP orb. Enemy=%s | XP=%d"),*GetNameSafe(Enemy),XPAmount);
+
+		return;
+	}
+
+	// 대량 몬스터 사망 시 일반 로그 출력을 최소화한다.
+	UE_LOG(LogProjectYakuza, Verbose,TEXT("[XPDrop] Spawned | Enemy=%s | XP=%d"),*GetNameSafe(Enemy),XPAmount);
 }

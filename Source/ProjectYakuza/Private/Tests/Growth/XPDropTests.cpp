@@ -6,10 +6,13 @@
 #include "GrowthTestHelpers.h"
 #include "Growth/XPDropSubsystem.h"
 #include "Growth/GrowthTypes.h"
+#include "Growth/XPOrb.h"
 
 #include "Character/EnemyCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
+
+#include "EngineUtils.h"
 #include "Engine/DataTable.h"
 
 namespace XPDropTest
@@ -41,6 +44,24 @@ namespace XPDropTest
         Row.XPAmount = XPAmount;
 
         Table->AddRow(RowName, Row);
+    }
+
+    /**
+     * 프로젝트에서 실제 사용하는 몬스터별 경험치 드롭
+     * 데이터테이블을 불러온다.
+     */
+    static UDataTable* LoadDropTable()
+    {
+        return LoadObject<UDataTable>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/DT_XPDrop.DT_XPDrop"));
+    }
+
+    /**
+     * 프로젝트에서 실제 사용하는 경험치 오브
+     * Blueprint 클래스를 불러온다.
+     */
+    static UClass* LoadOrbClass()
+    {
+        return LoadClass<AXPOrb>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Pickups/BP_XPOrb.BP_XPOrb_C"));
     }
 }
 
@@ -833,6 +854,340 @@ bool FXPDropCacheRebuildTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("재구축 이후 신규 경험치량 확인"),XPAmount, 25);
 
     AddInfo(FString::Printf(TEXT("[XPDrop CacheRebuild] PreservedXP=%d | UpdatedXP=%d"),PreservedXP,XPAmount));
+
+    return true;
+}
+
+/**
+ * 실제 경험치 드롭 데이터테이블과 오브 클래스를
+ * Subsystem에 정상적으로 설정할 수 있는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FXPDropConfigureDropsTest,
+    "ProjectYakuza.Growth.XPDrop.ConfigureDrops",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter)
+
+bool FXPDropConfigureDropsTest::RunTest(const FString& Parameters)
+{
+    // 다른 테스트와 독립적인 월드를 생성한다.
+    UWorld* World = GrowthTest::CreateTestWorld();
+
+    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
+    {
+        return false;
+    }
+
+    // 테스트가 중간에 실패하더라도 월드를 정리한다.
+    ON_SCOPE_EXIT
+    {
+        GrowthTest::DestroyTestWorld(World);
+    };
+
+    // 테스트 월드의 경험치 드롭 시스템을 조회한다.
+    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
+
+    if (!TestNotNull(TEXT("경험치 드롭 시스템 조회"), XPDrop))
+    {
+        return false;
+    }
+
+    // 실제 프로젝트의 드롭 데이터테이블을 불러온다.
+    UDataTable* DropTable = XPDropTest::LoadDropTable();
+
+    if (!TestNotNull(TEXT("DT_XPDrop 로드"), DropTable))
+    {
+        return false;
+    }
+
+    // 실제 경험치 오브 Blueprint 클래스를 불러온다.
+    UClass* OrbClass = XPDropTest::LoadOrbClass();
+
+    if (!TestNotNull(TEXT("BP_XPOrb 클래스 로드"), OrbClass))
+    {
+        return false;
+    }
+
+    // 실제 데이터테이블과 오브 클래스를 등록한다.
+    if (!TestTrue(TEXT("경험치 드롭 설정 성공"),XPDrop->ConfigureDrops(DropTable, OrbClass)))
+    {
+        return false;
+    }
+
+    // 설정한 오브 클래스가 유지되는지 확인한다.
+    TestTrue(TEXT("경험치 오브 클래스 등록 확인"),XPDrop->XPOrbClass.Get() == OrbClass);
+
+    // 데이터테이블의 모든 행이 캐시에 등록되어야 한다.
+    TestEqual(TEXT("드롭 데이터 캐시 등록 개수"),XPDrop->XPDropCache.Num(),DropTable->GetRowMap().Num());
+
+    // 실제 등록된 테스트 몬스터 클래스를 불러온다.
+    UClass* EnemyClass = LoadClass<AEnemyCharacter>(nullptr,TEXT("/Game/Game/Enemies/BP_TestEnemy.BP_TestEnemy_C"));
+
+    if (!TestNotNull(TEXT("테스트 몬스터 클래스 로드"), EnemyClass))
+    {
+        return false;
+    }
+
+    int32 XPAmount = 0;
+
+    // 설정 이후 정상적으로 경험치량을 조회할 수 있어야 한다.
+    TestTrue(TEXT("등록된 몬스터 경험치 조회"),XPDrop->TryGetXPAmount(EnemyClass, XPAmount));
+
+    TestTrue(TEXT("유효한 경험치 지급량 확인"),XPAmount > 0);
+
+    AddInfo(FString::Printf(TEXT("[XPDrop ConfigureDrops] Entries=%d | Orb=%s | XP=%d"),XPDrop->XPDropCache.Num(),
+        *GetNameSafe(OrbClass),XPAmount));
+
+    return true;
+}
+
+/**
+ * 잘못된 드롭 설정이 기존 정상 설정을 훼손하지 않는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FXPDropInvalidConfigurationTest,
+    "ProjectYakuza.Growth.XPDrop.InvalidConfiguration",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter)
+
+bool FXPDropInvalidConfigurationTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = GrowthTest::CreateTestWorld();
+
+    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
+    {
+        return false;
+    }
+
+    ON_SCOPE_EXIT
+    {
+        GrowthTest::DestroyTestWorld(World);
+    };
+
+    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
+
+    if (!TestNotNull(TEXT("경험치 드롭 시스템 조회"), XPDrop))
+    {
+        return false;
+    }
+
+    UClass* EnemyClass = LoadClass<AEnemyCharacter>(nullptr,TEXT("/Game/Game/Enemies/BP_TestEnemy.BP_TestEnemy_C"));
+
+    if (!TestNotNull(TEXT("테스트 몬스터 클래스 로드"), EnemyClass))
+    {
+        return false;
+    }
+
+    UClass* OrbClass = XPDropTest::LoadOrbClass();
+
+    if (!TestNotNull(TEXT("경험치 오브 클래스 로드"), OrbClass))
+    {
+        return false;
+    }
+
+    // 1. 정상적인 초기 설정을 등록한다.
+    UDataTable* InitialTable = XPDropTest::CreateDropTable();
+
+    XPDropTest::AddDropRow(InitialTable,FName(TEXT("EnemyA")),EnemyClass,10);
+
+    if (!TestTrue(TEXT("초기 드롭 설정 성공"),XPDrop->ConfigureDrops(InitialTable, OrbClass)))
+    {
+        return false;
+    }
+
+    // 2. 변경 여부를 구분할 수 있도록 다른 경험치량을 준비한다.
+    UDataTable* UpdatedTable = XPDropTest::CreateDropTable();
+
+    XPDropTest::AddDropRow(UpdatedTable,FName(TEXT("EnemyA")),EnemyClass,999);
+
+    // 오브 클래스가 없는 설정에 대한 경고를 예상한다.
+    AddExpectedMessagePlain(TEXT("[XPDrop] Invalid XP orb class."),
+        ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("오브 클래스 미지정 차단"),XPDrop->ConfigureDrops(UpdatedTable, nullptr));
+
+    int32 XPAmount = 0;
+
+    // 클래스 검증 실패 시 캐시가 변경되면 안 된다.
+    TestTrue(TEXT("기존 경험치 데이터 조회"),XPDrop->TryGetXPAmount(EnemyClass, XPAmount));
+
+    TestEqual(TEXT("오브 클래스 검증 실패 이후 경험치 유지"),XPAmount,10);
+
+    TestTrue(TEXT("기존 오브 클래스 유지"),XPDrop->XPOrbClass.Get() == OrbClass);
+
+    // 3. 잘못된 데이터테이블과 다른 오브 클래스를 전달한다.
+    // 캐시 구축 실패 시 오브 클래스까지 변경되는지 검증한다.
+    AddExpectedMessagePlain(TEXT("[XPDrop] Failed to build drop cache."),
+        ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("데이터테이블 미지정 차단"),XPDrop->ConfigureDrops(nullptr, AXPOrb::StaticClass()));
+
+    // 잘못된 테이블이 기존 오브 클래스를 덮어쓰면 안 된다.
+    TestTrue(TEXT("테이블 검증 실패 이후 기존 오브 클래스 유지"),XPDrop->XPOrbClass.Get() == OrbClass);
+
+    XPAmount = 0;
+
+    TestTrue(TEXT("기존 캐시 조회 성공"),XPDrop->TryGetXPAmount(EnemyClass, XPAmount));
+
+    TestEqual(TEXT("기존 경험치 지급량 유지"),XPAmount,10);
+
+    AddInfo(FString::Printf(TEXT("[XPDrop InvalidConfiguration] PreservedXP=%d | Orb=%s"),XPAmount,*GetNameSafe(XPDrop->XPOrbClass.Get())));
+
+    return true;
+}
+
+/**
+ * 몬스터의 GAS 체력이 소진되었을 때 실제 사망 이벤트를 통해
+ * 등록된 클래스와 경험치량의 오브가 정확히 한 개 생성되는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FXPDropSpawnOnDeathTest,
+    "ProjectYakuza.Growth.XPDrop.SpawnOnDeath",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter)
+
+bool FXPDropSpawnOnDeathTest::RunTest(const FString& Parameters)
+{
+    // 독립적인 테스트 월드를 생성한다.
+    UWorld* World = GrowthTest::CreateTestWorld();
+
+    if (!TestNotNull(TEXT("테스트 월드 생성"), World))
+    {
+        return false;
+    }
+
+    ON_SCOPE_EXIT
+    {
+        GrowthTest::DestroyTestWorld(World);
+    };
+
+    UXPDropSubsystem* XPDrop = World->GetSubsystem<UXPDropSubsystem>();
+
+    if (!TestNotNull(TEXT("경험치 드롭 시스템 조회"), XPDrop))
+    {
+        return false;
+    }
+
+    // 실제 프로젝트에서 사용하는 에셋을 불러온다.
+    UDataTable* DropTable = XPDropTest::LoadDropTable();
+    UClass* OrbClass = XPDropTest::LoadOrbClass();
+
+    if (!TestNotNull(TEXT("드롭 데이터테이블 로드"), DropTable))
+    {
+        return false;
+    }
+
+    if (!TestNotNull(TEXT("경험치 오브 클래스 로드"), OrbClass))
+    {
+        return false;
+    }
+
+    // 몬스터 사망 이전에 실제 드롭 설정을 완료한다.
+    if (!TestTrue(TEXT("경험치 드롭 설정 성공"),XPDrop->ConfigureDrops(DropTable, OrbClass)))
+    {
+        return false;
+    }
+
+    // 원점과 구분할 수 있는 위치에 몬스터를 생성한다.
+    const FVector SpawnLocation(500.f, 300.f, 100.f);
+
+    AEnemyCharacter* Enemy = GrowthTest::SpawnEnemy(World, SpawnLocation);
+
+    if (!TestTrue(TEXT("테스트 몬스터 생성"), IsValid(Enemy)))
+    {
+        return false;
+    }
+
+    // 사망 이전의 실제 몬스터 위치를 기록한다.
+    const FVector DeathLocation = Enemy->GetActorLocation();
+
+    // 캐시 조회 결과와 독립적으로 원본 테이블의 지급량을 확인한다.
+    const FXPDropData* ExpectedRow = DropTable->FindRow<FXPDropData>(FName(TEXT("TestEnemy")),TEXT("FXPDropSpawnOnDeathTest"));
+
+    if (!TestNotNull(TEXT("테스트 몬스터 원본 데이터 조회"), ExpectedRow))
+    {
+        return false;
+    }
+
+    // 테스트 몬스터와 데이터테이블의 클래스가 일치해야 한다.
+    if (!TestTrue(TEXT("몬스터 클래스 일치 확인"),ExpectedRow->EnemyClass.ToSoftObjectPath() == FSoftObjectPath(Enemy->GetClass())))
+    {
+        return false;
+    }
+
+    const int32 ExpectedXP = ExpectedRow->XPAmount;
+
+    // 몬스터 사망 이전에는 오브가 존재하지 않아야 한다.
+    int32 BeforeCount = 0;
+
+    for (TActorIterator<AXPOrb> It(World); It; ++It)
+    {
+        if (IsValid(*It))
+        {
+            ++BeforeCount;
+        }
+    }
+
+    if (!TestEqual(TEXT("사망 이전 오브 개수"), BeforeCount, 0))
+    {
+        return false;
+    }
+
+    // 기존 몬스터 GAS 시스템을 사용한다.
+    UAbilitySystemComponent* ASC = Enemy->GetAbilitySystemComponent();
+
+    if (!TestTrue(TEXT("몬스터 ASC 조회"), IsValid(ASC)))
+    {
+        return false;
+    }
+
+    const FGameplayAttribute HealthAttribute = UBaseAttributeSet::GetHealthAttribute();
+
+    // 정상적으로 살아 있는 몬스터를 대상으로 검증한다.
+    if (!TestTrue(TEXT("몬스터 초기 체력 확인"),ASC->GetNumericAttribute(HealthAttribute) > 0.f))
+    {
+        return false;
+    }
+
+    // 실제 GAS 체력 변경을 통해 몬스터 사망을 발생시킨다.
+    // 사망 이벤트와 오브 생성 함수를 직접 호출하지 않는다.
+    ASC->SetNumericAttributeBase(HealthAttribute, 0.f);
+
+    // 사망 처리 이후 월드에 실제 생성된 오브를 탐색한다.
+    int32 AfterCount = 0;
+    AXPOrb* DroppedOrb = nullptr;
+
+    for (TActorIterator<AXPOrb> It(World); It; ++It)
+    {
+        if (IsValid(*It))
+        {
+            DroppedOrb = *It;
+            ++AfterCount;
+        }
+    }
+
+    // 중복 드롭 또는 드롭 누락을 검출한다.
+    if (!TestEqual(TEXT("사망 이후 오브 생성 개수"), AfterCount, 1))
+    {
+        return false;
+    }
+
+    if (!TestTrue(TEXT("생성된 오브 유효성"), IsValid(DroppedOrb)))
+    {
+        return false;
+    }
+
+    // 설정한 Blueprint 클래스로 생성되었는지 확인한다.
+    TestTrue(TEXT("생성된 경험치 오브 클래스 일치"),DroppedOrb->GetClass() == OrbClass);
+
+    // 데이터테이블에서 지정한 경험치량이 적용되어야 한다.
+    TestEqual(TEXT("실제 오브 경험치 지급량"),DroppedOrb->XPAmount,ExpectedXP);
+
+    // 몬스터의 사망 위치에 오브가 생성되어야 한다.
+    TestTrue(TEXT("몬스터 사망 위치와 오브 생성 위치 일치"),DroppedOrb->GetActorLocation().Equals(DeathLocation, 1.f));
+
+    AddInfo(FString::Printf(TEXT("[XPDrop SpawnOnDeath] Before=%d | After=%d | ExpectedXP=%d | ActualXP=%d"),
+        BeforeCount,AfterCount,ExpectedXP,DroppedOrb->XPAmount));
 
     return true;
 }

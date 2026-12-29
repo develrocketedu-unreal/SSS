@@ -5,6 +5,7 @@
 #include "XPDropSubsystem.generated.h"
 
 class AEnemyCharacter;
+class AXPOrb;
 class UDataTable;
 
 /**
@@ -15,7 +16,7 @@ class UDataTable;
  *
  * 이벤트 기반으로 동작하므로 별도의 Tick을 사용하지 않는다.
  */
-UCLASS()
+UCLASS(BlueprintType)
 class PROJECTYAKUZA_API UXPDropSubsystem : public UWorldSubsystem
 {
 	GENERATED_BODY()
@@ -29,6 +30,21 @@ public:
 
 	// 월드 플레이 시작 시 기존에 배치된 몬스터를 등록한다.
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+
+	/**
+     * 몬스터별 경험치 드롭 데이터와 오브 클래스를 설정한다.
+	 *
+	 * 데이터테이블과 오브 클래스가 모두 유효한 경우에만
+	 * 새로운 드롭 설정을 적용한다.
+	 *
+	 * 설정에 실패하면 기존 정상 설정을 유지한다.
+	 *
+	 * @param InDropTable 몬스터별 경험치 지급 데이터테이블
+	 * @param InOrbClass 사망 위치에 생성할 경험치 오브 클래스
+	 * @return 드롭 설정 성공 여부
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Growth|XPDrop")
+	bool ConfigureDrops(UDataTable* InDropTable,TSubclassOf<AXPOrb> InOrbClass);
 
 	/**
 	 * 경험치 드롭 데이터테이블을 기반으로 조회용 캐시를 구성한다.
@@ -73,12 +89,21 @@ private:
 	// 사망 시 데이터테이블 전체 순회 및 클래스 동기 로딩을 방지한다.
 	TMap<FSoftObjectPath, int32> XPDropCache;
 
+	// 몬스터 사망 시 생성할 경험치 오브 클래스.
+	// 월드가 유지되는 동안 클래스 참조를 보관한다.
+	UPROPERTY(Transient)
+	TSubclassOf<AXPOrb> XPOrbClass;
+
 #if WITH_DEV_AUTOMATION_TESTS
 
 	// 자동화 테스트에서 사망 이벤트 수신 횟수를 검증한다.
 	friend class FXPDropDeathEventTest;
 	friend class FXPDropDestroyWithoutDeathTest;
 	friend class FXPDropDuplicateDeathTest;
+
+	// 실제 드롭 설정 및 설정 실패 시 기존 참조 보존을 검증한다.
+	friend class FXPDropConfigureDropsTest;
+	friend class FXPDropInvalidConfigurationTest;
 
 	// 개발 자동화 테스트에서만 사용하는 사망 이벤트 수신 횟수
 	int32 DeathEventCount = 0;

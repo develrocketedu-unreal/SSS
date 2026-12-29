@@ -58,6 +58,9 @@ private:
 
 	// 경험치 지급 처리 중 추가 획득 요청이 차단되는지 검증한다.
 	friend class FXPOrbDuplicateCollectionTest;
+
+	// 몬스터 사망으로 생성된 오브의 경험치 지급량을 검증한다.
+	friend class FXPDropSpawnOnDeathTest;
 #endif
 
 	// 플레이어의 경험치 획득 범위를 감지
