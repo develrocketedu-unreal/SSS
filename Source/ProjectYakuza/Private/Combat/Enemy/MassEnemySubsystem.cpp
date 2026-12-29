@@ -19,13 +19,10 @@
 
 CSV_DEFINE_CATEGORY(EnemyMass, true);
 
-namespace
+FIntPoint UMassEnemySubsystem::CellOf(const FVector& P) const
 {
-	// 한 셀은 200cm다. 음수 좌표에서도 원점 양쪽의 셀 폭이 같도록 내림한다.
-	FIntPoint CellOf(const FVector& P)
-	{
-		return { FMath::FloorToInt32(P.X / 200.), FMath::FloorToInt32(P.Y / 200.) };
-	}
+	// 음수 좌표에서도 원점 양쪽의 셀 폭이 같도록 내림한다.
+	return { FMath::FloorToInt32(P.X / MovementSettings.CellSize), FMath::FloorToInt32(P.Y / MovementSettings.CellSize) };
 }
 
 bool UMassEnemySubsystem::DoesSupportWorldType(EWorldType::Type Type) const
@@ -91,6 +88,13 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	}
 
 	USkeletalMeshComponent* Mesh = nullptr;
+	if (Active.IsEmpty())
+	{
+		// 등록된 셀이 남아 있는 동안에는 같은 좌표계를 유지한다.
+		MovementSettings = Owner.GetMovementSettings();
+		GoalProjectionExtent = Owner.GetNavProjectionExtent();
+		MaxRadius = 0;
+	}
 	int32 VisualIndex = INDEX_NONE;
 	if (Def.MovementProvider)
 	{
@@ -257,7 +261,7 @@ void UMassEnemySubsystem::Visit(const FVector& Start, const FVector& End, float 
 		}
 	};
 	// 긴 대각선 이동으로 후보 영역이 커지면 빈 셀을 순회하는 대신 사용 중인 셀을 걸러낸다.
-	if ((double(High.X) - Low.X + 1.) * (double(High.Y) - Low.Y + 1.) > Grid.Num() * 4.)
+	if ((double(High.X) - Low.X + 1.) * (double(High.Y) - Low.Y + 1.) > Grid.Num() * MovementSettings.OccupiedCellScanRatio)
 	{
 		for (const auto& Pair : Grid)
 		{
@@ -329,10 +333,7 @@ void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 	Remove(Entity);
 	if (Orb && XP > 0 && !GetWorld()->bIsTearingDown)
 	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		Params.CustomPreSpawnInitialization = [XP](AActor* Actor) { CastChecked<AXPOrb>(Actor)->XPAmount = XP; };
-		if (!GetWorld()->SpawnActor<AXPOrb>(Orb, Location, FRotator::ZeroRotator, Params))
+		if (!AXPOrb::TrySpawn(GetWorld(), Orb, Location, XP))
 		{
 			UE_LOG(LogProjectYakuza, Warning, TEXT("Failed to spawn XP orb %s"), *Orb->GetName());
 		}

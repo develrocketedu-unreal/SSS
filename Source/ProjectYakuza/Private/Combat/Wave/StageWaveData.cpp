@@ -13,6 +13,7 @@ bool FMassEnemyDefinition::IsConfigured() const
 {
 	// 인스턴스 메시와 재생 데이터가 맞아야 기본 시퀀스와 이동 레이어를 함께 사용할 수 있다.
 	if (MovementProvider && (MovementProvider->GetSkinnedAsset() != Mesh.Get()
+		|| !FMath::IsWithinInclusive(AnimationMinScreenSize, -1.f, 1.f)
 		|| MovementProvider->GetNumLayers() < 2
 		|| MovementProvider->GetSequences().IsEmpty() || !MovementProvider->GetSequences()[0].Sequence
 		|| MovementProvider->GetBlendSpaces().IsEmpty() || !MovementProvider->GetBlendSpaces()[0].BlendSpace))

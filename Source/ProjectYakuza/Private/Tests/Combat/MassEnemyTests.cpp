@@ -1,11 +1,50 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Combat/Enemy/EnemySweep.h"
+#include "Combat/Enemy/EnemyNavigation.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyMovementTest, "ProjectYakuza.Wave.MovementBudget",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEnemyMovementTest::RunTest(const FString& Parameters)
+{
+	FEnemyMovementSettings Settings;
+	TestTrue(TEXT("Default movement settings"), Settings.IsValid());
+	for (const int32 Budget : {1, 3, 8})
+	{
+		Settings.MaxMovementSteps = Budget;
+		for (const int32 FPS : {1, 5, 30, 120})
+		{
+			for (const double Speed : {180., 1350.})
+			{
+				double Travelled = 0.;
+				for (int32 Frame = 0; Frame < FPS; ++Frame)
+				{
+					double Remaining = Speed / FPS;
+					for (int32 Left = Budget; Left > 0 && Remaining > 0.; --Left)
+					{
+						const double Step = EnemyNavigation::NextStep(Remaining, Left, Settings);
+						Remaining -= Step;
+						Travelled += Step;
+					}
+				}
+				TestTrue(FString::Printf(TEXT("%d steps, %d FPS, %.0f cm/s"), Budget, FPS, Speed),
+					FMath::IsNearlyEqual(Travelled, Speed, UE_KINDA_SMALL_NUMBER));
+			}
+		}
+	}
+	Settings.MaxMovementSteps = 0;
+	TestFalse(TEXT("Reject zero movement budget"), Settings.IsValid());
+	Settings = {};
+	Settings.CellSize = 0.f;
+	TestFalse(TEXT("Reject invalid grid"), Settings.IsValid());
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPlayerMassContactTest, "ProjectYakuza.Wave.PlayerMassContact",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

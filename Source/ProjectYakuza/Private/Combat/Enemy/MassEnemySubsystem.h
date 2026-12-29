@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Combat/Enemy/EnemyTarget.h"
+#include "Combat/Enemy/EnemyMovementSettings.h"
 #include "MassEntityQuery.h"
 #include "MassProcessor.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -85,6 +86,9 @@ public:
 private:
 	friend class UEnemyChaseProcessor;
 	friend class UEnemyAnimationProcessor;
+	FIntPoint CellOf(const FVector& Position) const;
+	FEnemyMovementSettings MovementSettings;
+	FVector GoalProjectionExtent = FVector::ZeroVector;
 	int32 RegisterVisual(const FMassEnemyDefinition& Def);
 	void UpdateInstances(float DeltaTime);
 	FEnemySimulationFragment* Find(FMassEntityHandle Entity) const;

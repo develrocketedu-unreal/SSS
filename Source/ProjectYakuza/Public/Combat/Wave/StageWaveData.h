@@ -54,6 +54,13 @@ struct PROJECTYAKUZA_API FMassEnemyDefinition
 	UPROPERTY(EditAnywhere, Category="Display")
 	TObjectPtr<UAnimSequenceTransformProviderData> MovementProvider;
 
+	/** 인스턴스 애니메이션의 최소 화면 크기. 음수 기본값은 기존 설정을 유지한다. */
+	UPROPERTY(EditAnywhere, Category="Display", meta=(ClampMin="-1", ClampMax="1"))
+	float AnimationMinScreenSize = -1.f;
+
+	UPROPERTY(EditAnywhere, Category="Display")
+	bool bCastInstanceShadows = true;
+
 	// 캡슐 중심 기준의 로컬 표시 보정값이다. 충돌 및 조준 위치에는 적용하지 않는다.
 	UPROPERTY(EditAnywhere, Category="Display")
 	FTransform MeshOffset;

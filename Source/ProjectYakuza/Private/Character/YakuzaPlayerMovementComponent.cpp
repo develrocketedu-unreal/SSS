@@ -27,7 +27,8 @@ bool UYakuzaPlayerMovementComponent::MoveUpdatedComponentImpl(const FVector& Del
 	bool bMoved = false;
 	double TimeLeft = 1.;
 	// 밀집 구간에서 반복을 제한하고, 미끄러질 때마다 바뀐 경로로 이웃과 월드를 다시 검사한다.
-	for (int32 Pass = 0; Pass < 3; ++Pass)
+	const int32 Iterations = FMath::Max(1, MaxMassCollisionIterations);
+	for (int32 Pass = 0; Pass < Iterations; ++Pass)
 	{
 		const FVector Start = Capsule->GetComponentLocation();
 		EnemySweep::FPlayerContact Contact;

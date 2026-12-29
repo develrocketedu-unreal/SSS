@@ -30,8 +30,8 @@ int32 UMassEnemySubsystem::RegisterVisual(const FMassEnemyDefinition& Def)
 	auto& Entry = Desc.Meshes.AddDefaulted_GetRef();
 	Entry.Asset = Def.Mesh;
 	Entry.TransformProvider = Def.MovementProvider;
-	Entry.bCastShadows = true;
-	Entry.AnimationMinScreenSize = -1.f;
+	Entry.bCastShadows = Def.bCastInstanceShadows;
+	Entry.AnimationMinScreenSize = Def.AnimationMinScreenSize;
 	return Visualizer->GetVisualizationComponent().FindOrAddSkinnedMeshInstanceVisualDesc(Desc).ToIndex();
 }
 

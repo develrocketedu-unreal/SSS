@@ -10,6 +10,10 @@ class UYakuzaPlayerMovementComponent : public UCharacterMovementComponent
 	GENERATED_BODY()
 
 protected:
+	/** 첫 이동을 포함한 Mass 충돌 검사 횟수. 1이면 첫 접촉에서 멈추고, 이후 검사마다 미끄러짐을 한 번 더 시도한다. */
+	UPROPERTY(EditAnywhere, Category="Mass Collision", meta=(ClampMin="1"))
+	int32 MaxMassCollisionIterations = 3;
+
 	virtual bool MoveUpdatedComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
 		FHitResult* OutHit, ETeleportType Teleport) override;
 };

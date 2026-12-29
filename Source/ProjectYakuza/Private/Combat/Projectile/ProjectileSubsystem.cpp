@@ -13,15 +13,29 @@
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Character/EnemyCharacter.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
+#include "Combat/Enemy/EnemySweep.h"
+#include "HAL/IConsoleManager.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectTypes.h"
 #include "ProjectYakuza.h"
+
+namespace
+{
+	TAutoConsoleVariable<int32> ProjectileReserve(TEXT("Yakuza.Projectile.Reserve"), 256,
+		TEXT("Initial projectile capacity for the next game world. Zero disables preallocation."));
+#if ENABLE_DRAW_DEBUG
+	TAutoConsoleVariable<int32> ProjectileDebugSegments(TEXT("Yakuza.Projectile.DebugSegments"), 8,
+		TEXT("Projectile debug sphere segments. Zero disables projectile debug drawing."));
+	constexpr float ImpactPointSize = 15.f;
+	constexpr float ImpactDisplaySeconds = 0.5f;
+#endif
+}
 
 void UProjectileSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	
-	ActiveProjectiles.Reserve(256);
+	ActiveProjectiles.Reserve(FMath::Max(0, ProjectileReserve.GetValueOnGameThread()));
 }
 
 void UProjectileSubsystem::Deinitialize()
@@ -44,6 +58,9 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 	
 	ObjectQueryParams.AddObjectTypesToQuery(ECC_WorldStatic);
 	ObjectQueryParams.AddObjectTypesToQuery(ECC_Pawn);
+#if ENABLE_DRAW_DEBUG
+	const int32 DebugSegments = ProjectileDebugSegments.GetValueOnGameThread();
+#endif
 	
 	for (int32 Index = ActiveProjectiles.Num() - 1; Index >= 0; --Index)
 	{
@@ -79,7 +96,7 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 		// 월드와 Mass의 첫 충돌 시각을 비교한다. 같은 시각이면 벽을 포함한 월드 충돌을 우선한다.
 		if (auto* Mass = World->GetSubsystem<UMassEnemySubsystem>())
 		{
-			const auto Entity = Mass->Sweep(Start, End, Projectile.CollisionRadius, bHit ? HitResult.Time : 2.);
+			const auto Entity = Mass->Sweep(Start, End, Projectile.CollisionRadius, bHit ? HitResult.Time : EnemySweep::NoHit);
 			if (Entity.IsSet())
 			{
 				const auto HitProjectile = Projectile;
@@ -97,7 +114,10 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 		if (bHit)
 		{
 #if ENABLE_DRAW_DEBUG
-			DrawDebugPoint(World, HitResult.ImpactPoint, 15.0f, FColor::Red, false, 0.5f);
+			if (DebugSegments > 0)
+			{
+				DrawDebugPoint(World, HitResult.ImpactPoint, ImpactPointSize, FColor::Red, false, ImpactDisplaySeconds);
+			}
 #endif
 			const FProjectileData HitProjectile = Projectile;
 			ActiveProjectiles.RemoveAtSwap(Index, 1, EAllowShrinking::No);
@@ -116,7 +136,10 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 		}
 		
 #if ENABLE_DRAW_DEBUG
-		DrawDebugSphere(World, Projectile.Position, Projectile.CollisionRadius, 8, FColor::Green, false, 0.0f);
+		if (DebugSegments > 0)
+		{
+			DrawDebugSphere(World, Projectile.Position, Projectile.CollisionRadius, DebugSegments, FColor::Green, false, 0.0f);
+		}
 #endif
 	}
 }

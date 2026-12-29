@@ -18,9 +18,6 @@ class PROJECTYAKUZA_API AXPOrb : public AActor
 {
 	GENERATED_BODY()
 
-	// Mass 사망 보상은 오브의 BeginPlay 전에 확정해야 즉시 획득해도 올바른 양이 지급된다.
-	friend class UMassEnemySubsystem;
-
 public:
 	AXPOrb();
 

@@ -4,7 +4,10 @@
 
 namespace EnemySweep
 {
-	// 수직 캡슐 기준으로 이동 구의 첫 접촉 시각을 구한다. 구간은 0~1이며 2는 충돌 없음이다.
+	// 정규화된 이동 구간 [0, 1] 밖의 값은 충돌 없음으로 구분한다.
+	inline constexpr double NoHit = 2.;
+
+	// 수직 캡슐 기준으로 이동 구의 첫 접촉 시각을 구한다.
 	inline double FirstHit(FVector Start, FVector Delta, double Radius, double AxisHalf)
 	{
 		const auto Entry = [Radius](FVector P, FVector V)
@@ -17,7 +20,7 @@ namespace EnemySweep
 			{
 				return 0.;
 			}
-			return A > 0 && B < 0 && D >= 0 ? C / (-B + FMath::Sqrt(D)) : 2.;
+			return A > 0 && B < 0 && D >= 0 ? C / (-B + FMath::Sqrt(D)) : NoHit;
 		};
 		const FVector Axis(0, 0, AxisHalf);
 		const double Side = Entry({Start.X, Start.Y, 0}, {Delta.X, Delta.Y, 0});

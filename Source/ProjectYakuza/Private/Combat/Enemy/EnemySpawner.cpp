@@ -26,12 +26,28 @@ AEnemySpawner::AEnemySpawner()
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 }
 
+bool FEnemyMovementSettings::IsValid() const
+{
+	const auto Positive = [](float Value) { return FMath::IsFinite(Value) && Value > 0.f; };
+	const auto NonNegative = [](float Value) { return FMath::IsFinite(Value) && Value >= 0.f; };
+	return Positive(PreferredStepLength) && MaxMovementSteps >= 1 && NonNegative(GroundClearance)
+		&& NonNegative(CornerClearanceRatio) && Positive(EdgeInset) && Positive(ProjectionHalfHeight)
+		&& Positive(StepSearchExtent) && Positive(CornerSearchExtent) && Positive(EdgeSearchExtent)
+		&& MaxPathQueriesPerFrame >= 1 && NonNegative(DirectRefreshInterval)
+		&& NonNegative(DetourRefreshInterval) && NonNegative(FailedPathRetryInterval)
+		&& FMath::IsFinite(CellSize) && CellSize >= 1.f
+		&& FMath::IsFinite(OccupiedCellScanRatio) && OccupiedCellScanRatio >= 1.f;
+}
+
 bool AEnemySpawner::HasValidLocationSettings() const
 {
 	return FMath::IsFinite(MinSpawnRadius) && FMath::IsFinite(MaxSpawnRadius)
 		&& MinSpawnRadius >= 0.f && MaxSpawnRadius > MinSpawnRadius
 		&& FMath::IsWithinInclusive(MaxSpawnAttempts, 1, 100)
 		&& !NavProjectionExtent.ContainsNaN() && NavProjectionExtent.GetMin() > 0.0
+		&& FMath::IsFinite(GroundTraceHalfHeight) && GroundTraceHalfHeight > 0.f
+		&& FMath::IsFinite(MaxGroundHeightDifference) && MaxGroundHeightDifference >= 0.f
+		&& MovementSettings.IsValid()
 		&& FMath::IsFinite(ScreenMargin) && ScreenMargin >= 0.f;
 }
 
@@ -226,7 +242,7 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
         if (Entry.bUseMass && EnemyNavigation::IsBlockedStart(*NavData, CandidateNavLocation))
         {
             FNavLocation Inside;
-            if (!EnemyNavigation::FindInset(*NavData, CandidateNavLocation, Inside))
+            if (!EnemyNavigation::FindInset(*NavData, CandidateNavLocation, MovementSettings, Inside))
             {
                 continue;
             }
@@ -242,8 +258,9 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
         }
 
         // 3. 실제 바닥 위치 검사
-        const FVector TraceStart = CandidateNavLocation.Location + FVector(0.0f, 0.0f, 100.0f);
-        const FVector TraceEnd = CandidateNavLocation.Location - FVector(0.0f, 0.0f, 100.0f);
+        const FVector GroundProbe(0, 0, GroundTraceHalfHeight);
+        const FVector TraceStart = CandidateNavLocation.Location + GroundProbe;
+        const FVector TraceEnd = CandidateNavLocation.Location - GroundProbe;
 
         FCollisionObjectQueryParams ObjectQueryParams;
         ObjectQueryParams.AddObjectTypesToQuery(ECC_WorldStatic);
@@ -266,12 +283,12 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
             continue;
         }
 
-        if (FMath::Abs(GroundHit.ImpactPoint.Z - CandidateNavLocation.Location.Z) > 50.0)
+        if (FMath::Abs(GroundHit.ImpactPoint.Z - CandidateNavLocation.Location.Z) > MaxGroundHeightDifference)
         {
             continue;
         }
 
-        const FVector SpawnLocation = GroundHit.ImpactPoint + FVector(0.0f, 0.0f, CapsuleHalfHeight + 2.0f);
+        const FVector SpawnLocation = GroundHit.ImpactPoint + FVector(0, 0, CapsuleHalfHeight + MovementSettings.GroundClearance);
 
         // 4. 화면 외부 검사
         if (bSpawnOutsideScreen && !IsOutsidePlayerScreen(PlayerController, SpawnLocation))
