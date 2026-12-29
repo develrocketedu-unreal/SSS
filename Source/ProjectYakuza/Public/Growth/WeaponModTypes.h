@@ -82,6 +82,23 @@ struct PROJECTYAKUZA_API FWeaponMods
 	 * @return 투사체 수치 계산 성공 여부
 	 */
 	bool TryApplyToProjectile(const FProjectileSpawnParams& BaseParams, FProjectileSpawnParams& OutParams) const;
+
+	/**
+	 * 기본 조준 방향을 기준으로 각 투사체의 발사 방향을 계산한다.
+	 *
+	 * 기본 탄환 1발에 추가 탄환 수를 합산하고,
+	 * 전체 확산각을 기준으로 좌우 대칭으로 균등하게 분배한다.
+	 *
+	 * 확산각이 360도인 경우 시작 방향과 마지막 방향이
+	 * 중복되지 않도록 원형으로 균등하게 분배한다.
+	 *
+	 * 계산에 실패하면 기존 출력 배열을 변경하지 않는다.
+	 *
+	 * @param BaseDirection 기본 공격의 조준 방향
+	 * @param OutDirections 계산된 투사체별 발사 방향 배열
+	 * @return 발사 방향 계산 성공 여부
+	 */
+	bool TryBuildFireDirections(const FVector& BaseDirection, TArray<FVector>& OutDirections) const;
 };
 
 /**

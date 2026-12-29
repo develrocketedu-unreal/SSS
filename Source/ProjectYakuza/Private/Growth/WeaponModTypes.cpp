@@ -10,6 +10,11 @@
 
 namespace
 {
+	// 단일 공격에서 생성 가능한 최대 투사체 수.
+	// 비정상적인 데이터로 인한 과도한 메모리 할당과
+	// 대량 투사체 생성을 방지한다.
+	constexpr int32 MaxProjectilesPerShot = 64;
+
 	/**
 	 * 무기 개조 필드별 수치 검증 규칙.
 	 * 에디터 데이터 검증과 런타임 수치 계산에서 공통으로 사용한다.
@@ -429,6 +434,95 @@ bool FWeaponMods::TryApplyToProjectile(const FProjectileSpawnParams& BaseParams,
 
 	// 모든 발사 수치가 정상적으로 계산된 경우에만 결과를 전달한다.
 	OutParams = Result;
+
+	return true;
+}
+
+bool FWeaponMods::TryBuildFireDirections(const FVector& BaseDirection, TArray<FVector>& OutDirections) const
+{
+	// 기본 탄환 1발을 포함하므로 추가 탄환 수는
+	// 최대 발사 가능 수보다 작아야 한다.
+	// 합산 전에 검사하여 정수 오버플로도 방지한다.
+	if (ExtraProjectiles < 0 || ExtraProjectiles >= MaxProjectilesPerShot)
+	{
+		return false;
+	}
+
+	// 기존 무기 개조 수치 검증 규칙을 재사용한다.
+	// NaN, 무한대 및 0~360도 범위를 벗어난 값을 차단한다.
+	if (!IsValidWeaponValue(SpreadAngle, EWeaponValueRule::SpreadAngle))
+	{
+		return false;
+	}
+
+	// 비정상적인 조준 방향은 발사에 사용할 수 없다.
+	if (BaseDirection.ContainsNaN())
+	{
+		return false;
+	}
+
+	// 입력 벡터의 크기가 발사 방향 계산에 영향을 주지 않도록
+	// 기본 조준 방향을 정규화한다.
+	const FVector Forward = BaseDirection.GetSafeNormal();
+
+	if (Forward.ContainsNaN() || Forward.IsNearlyZero())
+	{
+		return false;
+	}
+
+	// 기존 기본 공격의 탄환 1발에 추가 탄환 수를 합산한다.
+	const int32 ProjectileCount = 1 + ExtraProjectiles;
+
+	// 모든 방향 계산이 성공한 이후에만 출력 배열을 갱신한다.
+	// 예상 탄환 수만큼 메모리를 미리 확보한다.
+	TArray<FVector> Result;
+	Result.Reserve(ProjectileCount);
+
+	// 단일 발사 또는 확산각이 없는 다중 발사는
+	// 모든 탄환에 동일한 기본 조준 방향을 사용한다.
+	if (ProjectileCount == 1 || SpreadAngle == 0.0f)
+	{
+		Result.Init(Forward, ProjectileCount);
+
+		OutDirections = MoveTemp(Result);
+		return true;
+	}
+
+	// 전방위 발사는 시작점과 끝점이 같은 방향이므로
+	// 일반적인 부채꼴 발사와 다른 간격 계산을 사용한다.
+	const bool bFullCircle = SpreadAngle == 360.0f;
+
+	// 일반 발사는 조준 방향을 중심으로 좌우 대칭 배치한다.
+	// 전방위 발사는 기본 조준 방향부터 배치한다.
+	const double StartAngle = bFullCircle ? 0.0 : -static_cast<double>(SpreadAngle) * 0.5;
+
+	// 일반 발사는 양 끝 방향을 모두 포함한다.
+	// 전방위 발사는 마지막 방향이 시작 방향과 겹치지 않도록 한다.
+	const double AngleStep = static_cast<double>(SpreadAngle) / (bFullCircle ? ProjectileCount : ProjectileCount - 1);
+
+	// 각 탄환에 해당하는 회전각을 계산한다.
+	for (int32 Index = 0; Index < ProjectileCount; ++Index)
+	{
+		const double Angle = StartAngle + AngleStep * Index;
+
+		// 월드 Z축을 기준으로 기본 조준 방향을 회전한다.
+		// 탑다운 게임의 수평 확산을 구현하면서
+		// 기존 조준 방향의 높이 성분은 유지한다.
+		const FVector Direction = Forward.RotateAngleAxis(Angle, FVector::UpVector);
+
+		// 비정상적인 방향이 하나라도 존재하면
+		// 일부 결과만 적용되는 것을 방지한다.
+		if (Direction.ContainsNaN() || Direction.IsNearlyZero())
+		{
+			return false;
+		}
+
+		Result.Add(Direction);
+	}
+
+	// 모든 투사체의 방향 계산이 성공한 경우에만
+	// 최종 결과를 출력 배열에 전달한다.
+	OutDirections = MoveTemp(Result);
 
 	return true;
 }

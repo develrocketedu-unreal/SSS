@@ -1533,4 +1533,427 @@ bool FWeaponModProjectilePreservationTest::RunTest(const FString& Parameters)
 	return bPassed;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModFireDirectionDefaultTest, "ProjectYakuza.Growth.WeaponMod.FireDirectionDefault",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModFireDirectionDefaultTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	FWeaponMods Mods;
+	TArray<FVector> Directions;
+
+	// 길이가 1이 아닌 방향 벡터를 입력하여
+	// 내부 정규화가 정상적으로 수행되는지 확인한다.
+	const FVector BaseDirection(10.0, 0.0, 0.0);
+
+	// 무기 개조가 없는 경우 기존 기본 공격과 동일해야 한다.
+	if (!TestTrue(TEXT("기본 발사 방향 계산 성공"), Mods.TryBuildFireDirections(BaseDirection, Directions)))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("기본 탄환 수"), Directions.Num(), 1))
+	{
+		return false;
+	}
+
+	bPassed &= TestTrue(TEXT("기본 발사 방향 정규화"), Directions[0].Equals(FVector::ForwardVector, 0.0001));
+
+	// 확산각이 존재하더라도 탄환이 하나라면
+	// 기본 조준 방향으로 발사해야 한다.
+	Mods.SpreadAngle = 90.0f;
+
+	if (!TestTrue(TEXT("단일 탄환 확산각 계산 성공"), Mods.TryBuildFireDirections(BaseDirection, Directions)))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("확산각 적용 후 단일 탄환 유지"), Directions.Num(), 1))
+	{
+		return false;
+	}
+
+	bPassed &= TestTrue(TEXT("단일 탄환 기본 방향 유지"), Directions[0].Equals(FVector::ForwardVector, 0.0001));
+
+	// 확산각이 0도라면 모든 탄환이 동일한 방향을 사용한다.
+	Mods.ExtraProjectiles = 3;
+	Mods.SpreadAngle = 0.0f;
+
+	if (!TestTrue(TEXT("직선 다중 발사 계산 성공"), Mods.TryBuildFireDirections(BaseDirection, Directions)))
+	{
+		return false;
+	}
+
+	bPassed &= TestEqual(TEXT("직선 다중 발사 탄환 수"), Directions.Num(), 4);
+
+	for (const FVector& Direction : Directions)
+	{
+		bPassed &= TestTrue(TEXT("직선 다중 발사 방향 일치"), Direction.Equals(FVector::ForwardVector, 0.0001));
+	}
+
+	// 기존 조준 방향에 높이 성분이 포함되어 있어도
+	// 수평 방향으로 강제 변환하지 않아야 한다.
+	const FVector ElevatedDirection(3.0, 0.0, 4.0);
+
+	if (!TestTrue(TEXT("높이 성분 포함 발사 계산 성공"), Mods.TryBuildFireDirections(ElevatedDirection, Directions)))
+	{
+		return false;
+	}
+
+	bPassed &= TestEqual(TEXT("높이 성분 포함 탄환 수"), Directions.Num(), 4);
+
+	for (const FVector& Direction : Directions)
+	{
+		bPassed &= TestTrue(TEXT("조준 방향 높이 성분 유지"), Direction.Equals(FVector(0.6, 0.0, 0.8), 0.0001));
+	}
+
+	AddInfo(FString::Printf(TEXT("[FireDirectionDefault] Cases=4 | Passed=%s"), bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModFireDirectionSpreadTest, "ProjectYakuza.Growth.WeaponMod.FireDirectionSpread",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModFireDirectionSpreadTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 실제 발사 방향을 각도로 변환하여
+	// 사전에 정의한 기대 각도와 비교한다.
+	const auto VerifySpread = [this, &bPassed, &CaseCount](const TCHAR* CaseName, const FVector& BaseDirection,
+		int32 ExtraProjectiles, float SpreadAngle, const TArray<double>& ExpectedAngles)
+	{
+		++CaseCount;
+
+		const FString Label(CaseName);
+
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = ExtraProjectiles;
+		Mods.SpreadAngle = SpreadAngle;
+
+		TArray<FVector> Directions;
+
+		if (!TestTrue(Label + TEXT(" - 방향 계산 성공"),
+			Mods.TryBuildFireDirections(BaseDirection, Directions)))
+		{
+			bPassed = false;
+			return;
+		}
+
+		// 배열 범위를 벗어난 접근을 방지하기 위해
+		// 탄환 개수를 먼저 검증한다.
+		if (!TestEqual(Label + TEXT(" - 탄환 수"),
+			Directions.Num(), ExpectedAngles.Num()))
+		{
+			bPassed = false;
+			return;
+		}
+
+		for (int32 Index = 0; Index < Directions.Num(); ++Index)
+		{
+			const FVector& Direction = Directions[Index];
+
+			// 월드 XY 평면에서 실제 발사 방향의 각도를 구한다.
+			const double ActualAngle = FMath::RadiansToDegrees(
+				FMath::Atan2(Direction.Y, Direction.X));
+
+			const FString ItemLabel = FString::Printf(
+				TEXT("%s - 탄환 %d"), *Label, Index);
+
+			bPassed &= TestTrue(ItemLabel + TEXT(" 각도 일치"),
+				FMath::IsNearlyEqual(
+					ActualAngle, ExpectedAngles[Index], 0.001));
+
+			bPassed &= TestTrue(ItemLabel + TEXT(" 방향 정규화"),
+				FMath::IsNearlyEqual(Direction.Size(), 1.0, 0.0001));
+		}
+	};
+
+	// 홀수 탄환은 중앙 탄환이 기본 조준 방향과 일치한다.
+	VerifySpread(
+		TEXT("3발 60도"),
+		FVector::ForwardVector,
+		2,
+		60.0f,
+		{-30.0, 0.0, 30.0});
+
+	// 짝수 탄환은 중앙을 기준으로 좌우에 대칭 배치한다.
+	VerifySpread(
+		TEXT("4발 90도"),
+		FVector::ForwardVector,
+		3,
+		90.0f,
+		{-45.0, -15.0, 15.0, 45.0});
+
+	// 산탄 형태의 균등한 방향 분배를 확인한다.
+	VerifySpread(
+		TEXT("5발 90도"),
+		FVector::ForwardVector,
+		4,
+		90.0f,
+		{-45.0, -22.5, 0.0, 22.5, 45.0});
+
+	// 월드 X축에 고정된 계산이 아닌
+	// 실제 조준 방향 기준의 회전인지 확인한다.
+	VerifySpread(
+		TEXT("우측 조준 3발"),
+		FVector::RightVector,
+		2,
+		60.0f,
+		{60.0, 90.0, 120.0});
+
+	AddInfo(FString::Printf(TEXT("[FireDirectionSpread] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModFireDirectionCircleTest, "ProjectYakuza.Growth.WeaponMod.FireDirectionCircle",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModFireDirectionCircleTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 일반적인 전방위 발사와 최소·최대 경계값을 검증한다.
+	const TArray<int32> ProjectileCounts = {2, 4, 8, 64};
+
+	for (const int32 ProjectileCount : ProjectileCounts)
+	{
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = ProjectileCount - 1;
+		Mods.SpreadAngle = 360.0f;
+
+		TArray<FVector> Directions;
+
+		const FString Label = FString::Printf(TEXT("전방위 %d발"), ProjectileCount);
+
+		if (!TestTrue(Label + TEXT(" - 방향 계산 성공"),
+			Mods.TryBuildFireDirections(FVector::ForwardVector, Directions)))
+		{
+			bPassed = false;
+			continue;
+		}
+
+		if (!TestEqual(Label + TEXT(" - 탄환 수"), Directions.Num(), ProjectileCount))
+		{
+			bPassed = false;
+			continue;
+		}
+
+		// 첫 번째 탄환은 기본 조준 방향에서 시작한다.
+		bPassed &= TestTrue(Label + TEXT(" - 시작 방향 유지"),
+			Directions[0].Equals(FVector::ForwardVector, 0.0001));
+
+		const double ExpectedStep = 360.0 / ProjectileCount;
+
+		for (int32 Index = 0; Index < Directions.Num(); ++Index)
+		{
+			const FVector& Current = Directions[Index];
+
+			// 마지막 탄환은 첫 번째 탄환과 비교하여
+			// 원형 배치의 마지막 구간까지 검증한다.
+			const int32 NextIndex = (Index + 1) % Directions.Num();
+			const FVector& Next = Directions[NextIndex];
+
+			bPassed &= TestTrue(Label + TEXT(" - 방향 정규화"),
+				FMath::IsNearlyEqual(Current.Size(), 1.0, 0.0001));
+
+			// 두 방향의 내적을 이용해 실제 각도 간격을 계산한다.
+			const double Dot = FMath::Clamp(FVector::DotProduct(Current, Next), -1.0, 1.0);
+
+			const double ActualStep = FMath::RadiansToDegrees(FMath::Acos(Dot));
+
+			bPassed &= TestTrue(Label + TEXT(" - 균등 각도 분배"),
+				FMath::IsNearlyEqual(ActualStep, ExpectedStep, 0.001));
+
+			// 서로 다른 탄환이 같은 방향을 가지는지 확인한다.
+			for (int32 OtherIndex = Index + 1; OtherIndex < Directions.Num(); ++OtherIndex)
+			{
+				bPassed &= TestFalse(Label + TEXT(" - 중복 발사 방향 차단"),
+					Current.Equals(Directions[OtherIndex], 0.0001));
+			}
+		}
+	}
+
+	AddInfo(FString::Printf(TEXT("[FireDirectionCircle] Cases=%d | MaxProjectiles=64 | Passed=%s"),
+		ProjectileCounts.Num(), bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModFireDirectionInvalidTest, "ProjectYakuza.Growth.WeaponMod.FireDirectionInvalid",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModFireDirectionInvalidTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 잘못된 입력에 대한 계산 차단을 공통으로 검증한다.
+	const auto VerifyFailure = [this, &bPassed, &CaseCount](const TCHAR* CaseName, int32 ExtraProjectiles,
+		float SpreadAngle, const FVector& BaseDirection)
+	{
+		++CaseCount;
+
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = ExtraProjectiles;
+		Mods.SpreadAngle = SpreadAngle;
+
+		TArray<FVector> Directions;
+
+		bPassed &= TestFalse(CaseName, Mods.TryBuildFireDirections(BaseDirection, Directions));
+
+		bPassed &= TestEqual(FString(CaseName) + TEXT(" - 결과 생성 차단"), Directions.Num(), 0);
+	};
+
+	// 추가 탄환 수 및 정수 오버플로 경계값 검증.
+	VerifyFailure(TEXT("음수 추가 탄환 차단"), -1, 30.0f, FVector::ForwardVector);
+
+	VerifyFailure(TEXT("최대 발사 수 초과 차단"), 64, 30.0f, FVector::ForwardVector);
+
+	VerifyFailure(TEXT("탄환 수 정수 오버플로 차단"), MAX_int32, 30.0f, FVector::ForwardVector);
+
+	// 확산각 범위 및 비정상 실수 검증.
+	VerifyFailure(TEXT("음수 확산각 차단"), 2, -1.0f, FVector::ForwardVector);
+
+	VerifyFailure(TEXT("360도 초과 확산각 차단"), 2, 361.0f, FVector::ForwardVector);
+
+	VerifyFailure(TEXT("NaN 확산각 차단"), 2, std::numeric_limits<float>::quiet_NaN(), FVector::ForwardVector);
+
+	VerifyFailure(TEXT("무한대 확산각 차단"), 2, std::numeric_limits<float>::infinity(), FVector::ForwardVector);
+
+	// 유효한 조준 방향을 만들 수 없는 입력 검증.
+	VerifyFailure(TEXT("영벡터 방향 차단"), 2, 30.0f, FVector::ZeroVector);
+
+	// FVector 생성 시 엔진의 NaN 진단이 먼저 개입하지 않도록
+	// 정상 벡터를 생성한 이후 개별 성분을 변경한다.
+	FVector NaNDirection = FVector::ForwardVector;
+	NaNDirection.X = std::numeric_limits<double>::quiet_NaN();
+
+	VerifyFailure(TEXT("NaN 방향 차단"), 2, 30.0f, NaNDirection);
+
+	FVector InfiniteDirection = FVector::ForwardVector;
+	InfiniteDirection.Y = std::numeric_limits<double>::infinity();
+
+	VerifyFailure(TEXT("무한대 방향 차단"), 2, 30.0f, InfiniteDirection);
+
+	// 최대 허용값 자체는 정상적으로 계산되어야 한다.
+	FWeaponMods MaxMods;
+	MaxMods.ExtraProjectiles = 63;
+	MaxMods.SpreadAngle = 90.0f;
+
+	TArray<FVector> MaxDirections;
+
+	bPassed &= TestTrue(TEXT("최대 허용 탄환 수 계산 성공"),
+		MaxMods.TryBuildFireDirections(FVector::ForwardVector, MaxDirections));
+
+	bPassed &= TestEqual(TEXT("최대 허용 탄환 수 64발"), MaxDirections.Num(), 64);
+
+	AddInfo(FString::Printf(
+		TEXT("[FireDirectionInvalid] InvalidCases=%d | MaxCount=%d | Passed=%s"),
+		CaseCount, MaxDirections.Num(),
+		bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModFireDirectionPreservationTest, "ProjectYakuza.Growth.WeaponMod.FireDirectionPreservation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModFireDirectionPreservationTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	constexpr int32 RepeatCount = 100;
+
+	FWeaponMods Mods;
+	Mods.ExtraProjectiles = 4;
+	Mods.SpreadAngle = 90.0f;
+
+	// 기본 축에 고정되지 않은 임의의 조준 방향을 사용한다.
+	const FVector BaseDirection(3.0, 4.0, 0.0);
+
+	TArray<FVector> Directions;
+
+	if (!TestTrue(TEXT("최초 발사 방향 계산 성공"),
+		Mods.TryBuildFireDirections(BaseDirection, Directions)))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("최초 발사 탄환 수"), Directions.Num(), 5))
+	{
+		return false;
+	}
+
+	// 최초 정상 계산 결과를 비교 기준으로 저장한다.
+	const TArray<FVector> OriginalDirections = Directions;
+
+	// 동일한 무기 개조 상태와 조준 방향에서는
+	// 반복 계산하더라도 항상 동일한 결과가 나와야 한다.
+	for (int32 Index = 0; Index < RepeatCount; ++Index)
+	{
+		if (!TestTrue(TEXT("반복 발사 방향 계산 성공"),
+			Mods.TryBuildFireDirections(BaseDirection, Directions)))
+		{
+			return false;
+		}
+
+		if (!TestTrue(TEXT("반복 계산 결과 및 순서 유지"),
+			Directions == OriginalDirections))
+		{
+			return false;
+		}
+	}
+
+	// 잘못된 추가 탄환 수로 계산이 실패하더라도
+	// 직전 정상 결과는 변경되지 않아야 한다.
+	FWeaponMods InvalidMods = Mods;
+	InvalidMods.ExtraProjectiles = -1;
+
+	bPassed &= TestFalse(TEXT("잘못된 추가 탄환 수 차단"), InvalidMods.TryBuildFireDirections(BaseDirection, Directions));
+
+	bPassed &= TestTrue(TEXT("탄환 수 오류 이후 기존 결과 보존"), Directions == OriginalDirections);
+
+	// 잘못된 확산각에서도 기존 결과 보존 여부를 확인한다.
+	InvalidMods = Mods;
+	InvalidMods.SpreadAngle = 361.0f;
+
+	bPassed &= TestFalse(TEXT("잘못된 확산각 차단"), InvalidMods.TryBuildFireDirections(BaseDirection, Directions));
+
+	bPassed &= TestTrue(TEXT("확산각 오류 이후 기존 결과 보존"), Directions == OriginalDirections);
+
+	// 조준 방향이 잘못된 경우에도 기존 출력값을 유지한다.
+	bPassed &= TestFalse(TEXT("잘못된 조준 방향 차단"),
+		Mods.TryBuildFireDirections(FVector::ZeroVector, Directions));
+
+	bPassed &= TestTrue(TEXT("방향 오류 이후 기존 결과 보존"), Directions == OriginalDirections);
+
+	// 다중 발사 이후 단일 발사로 변경했을 때
+	// 이전 배열 요소가 남아 있지 않아야 한다.
+	const FWeaponMods DefaultMods;
+
+	if (!TestTrue(TEXT("기본 발사 상태 복귀 성공"), DefaultMods.TryBuildFireDirections(BaseDirection, Directions)))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("기존 다중 발사 결과 제거"),
+		Directions.Num(), 1))
+	{
+		return false;
+	}
+
+	bPassed &= TestTrue(TEXT("기본 조준 방향 복구"), Directions[0].Equals(BaseDirection.GetSafeNormal(), 0.0001));
+
+	AddInfo(FString::Printf(TEXT("[FireDirectionPreservation] Repeats=%d | FinalCount=%d | Passed=%s"),
+		RepeatCount, Directions.Num(), bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
