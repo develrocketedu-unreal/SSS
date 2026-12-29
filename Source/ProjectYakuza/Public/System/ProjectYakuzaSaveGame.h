@@ -35,7 +35,7 @@ public:
 
 	// Whole-number currency balance for the persistent profile.
 	UPROPERTY(SaveGame)
-	int64 CurrencyBalance = 0;
+	int64 CurrencyBalance = 200;
 
 	// Persistent upgrade ownership only; temporary run upgrades are not stored here.
 	UPROPERTY(SaveGame)

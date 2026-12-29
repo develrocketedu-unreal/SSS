@@ -5,12 +5,14 @@
 #include "ProjectYakuza.h"
 #include "SaveGameSystem.h"
 #include "System/ProjectYakuzaSaveGame.h"
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-#include "Engine/Engine.h"
-#include "Lobby/LobbyUpgradeDataAsset.h"
-#include "Misc/ConfigCacheIni.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
+
+#if PLATFORM_WINDOWS
+#include "HAL/FileManager.h"
+#include "Misc/Guid.h"
+#include "Misc/Paths.h"
+#include "Windows/WindowsHWrapper.h"
 #endif
 
 namespace
@@ -18,74 +20,48 @@ namespace
 	const FString DefaultProfileSlotName = TEXT("PlayerProfile");
 	constexpr int32 DefaultProfileUserIndex = 0;
 
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	void ShowLobbyProfileDebugMessage(const UProjectYakuzaProfileSubsystem& Profile)
+#if PLATFORM_WINDOWS
+	FString GetProfileSlotFilePath(const FString& SlotName)
 	{
-		FString UpgradeDataPath;
-		if (!GConfig->GetString(TEXT("LobbyProfileDebug"), TEXT("UpgradeData"), UpgradeDataPath, GGameIni)
-			|| UpgradeDataPath.IsEmpty())
-		{
-			return;
-		}
-
-		FString Message = TEXT("Lobby profile unavailable");
-		FColor Color = FColor::Yellow;
-		int64 Balance = 0;
-		if (Profile.TryGetCurrencyBalance(Balance))
-		{
-			Message = FString::Printf(TEXT("Currency: %lld"), Balance);
-			const ULobbyUpgradeDataAsset* const Catalog = LoadObject<ULobbyUpgradeDataAsset>(nullptr, *UpgradeDataPath);
-			if (!Catalog || Catalog->UpgradeRows.IsEmpty())
-			{
-				Message += TEXT("\nLobby upgrade data unavailable");
-			}
-			else
-			{
-				Color = FColor::Cyan;
-				for (const FDataTableRowHandle& RowHandle : Catalog->UpgradeRows)
-				{
-					const FLobbyUpgradeRow* const Row = RowHandle.GetRow<FLobbyUpgradeRow>(TEXT("Lobby profile debug display"));
-					int32 Level = 0;
-					if (Row && Profile.TryGetPermanentUpgradeLevel(Row->UpgradeTag, Level))
-					{
-						Message += FString::Printf(TEXT("\n%s: Lv.%d"), *RowHandle.RowName.ToString(), Level);
-					}
-					else
-					{
-						Message += FString::Printf(TEXT("\n%s: unavailable"), *RowHandle.RowName.ToString());
-					}
-				}
-			}
-		}
-
-		UE_LOG(LogProjectYakuza, Display, TEXT("Lobby profile\n%s"), *Message);
-		if (GEngine)
-		{
-			constexpr float DisplaySeconds = 15.0f;
-			GEngine->AddOnScreenDebugMessage(static_cast<uint64>(Profile.GetUniqueID()), DisplaySeconds, Color, Message);
-		}
+		const FString Filename = FPaths::ProjectSavedDir() / TEXT("SaveGames") / (SlotName + TEXT(".sav"));
+		return IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*Filename);
 	}
 #endif
+
+	bool SaveProfile(UProjectYakuzaSaveGame* Updated)
+	{
+#if PLATFORM_WINDOWS
+		// Use the engine's slot format, then replace the destination only once the staged file is complete.
+		const FString StagingSlot = DefaultProfileSlotName + TEXT("_Pending_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const bool bStaged = UGameplayStatics::SaveGameToSlot(Updated, StagingSlot, DefaultProfileUserIndex);
+		if (bStaged)
+		{
+			const FString Source = GetProfileSlotFilePath(StagingSlot);
+			const FString Destination = GetProfileSlotFilePath(DefaultProfileSlotName);
+			if (::MoveFileExW(*Source, *Destination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			{
+				return true;
+			}
+		}
+		if (UGameplayStatics::DoesSaveGameExist(StagingSlot, DefaultProfileUserIndex))
+		{
+			UGameplayStatics::DeleteGameInSlot(StagingSlot, DefaultProfileUserIndex);
+		}
+		return false;
+#else
+		return UGameplayStatics::SaveGameToSlot(Updated, DefaultProfileSlotName, DefaultProfileUserIndex);
+#endif
+	}
 }
 
 void UProjectYakuzaProfileSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 	LoadProfileFromSlot(DefaultProfileSlotName, DefaultProfileUserIndex);
-
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	ShowLobbyProfileDebugMessage(*this);
-#endif
 }
 
 void UProjectYakuzaProfileSubsystem::Deinitialize()
 {
-#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	if (GEngine)
-	{
-		GEngine->RemoveOnScreenDebugMessage(static_cast<uint64>(GetUniqueID()));
-	}
-#endif
 	Profile = nullptr;
 	LoadResult = EProjectYakuzaProfileLoadResult::NotLoaded;
 	Super::Deinitialize();
@@ -160,3 +136,73 @@ bool UProjectYakuzaProfileSubsystem::TryGetPermanentUpgradeLevel(FGameplayTag Up
 	OutLevel = Entry ? Entry->Level : 0;
 	return true;
 }
+
+bool UProjectYakuzaProfileSubsystem::SavePermanentUpgradeProgress(FGameplayTag UpgradeTag, int32 NewLevel, int64 NewBalance)
+{
+	if (!Profile || !UpgradeTag.IsValid() || NewLevel <= 0 || NewBalance < 0)
+	{
+		return false;
+	}
+
+	const TStrongObjectPtr<UProjectYakuzaSaveGame> Updated(DuplicateObject<UProjectYakuzaSaveGame>(Profile, this));
+	FPermanentUpgradeSaveEntry* Entry = Updated->PermanentUpgrades.FindByPredicate(
+		[UpgradeTag](const FPermanentUpgradeSaveEntry& Candidate)
+		{
+			return Candidate.UpgradeTag == UpgradeTag;
+		});
+	if (!Entry)
+	{
+		Entry = &Updated->PermanentUpgrades.AddDefaulted_GetRef();
+		Entry->UpgradeTag = UpgradeTag;
+	}
+	Entry->Level = NewLevel;
+	Updated->CurrencyBalance = NewBalance;
+
+	if (!SaveProfile(Updated.Get()))
+	{
+		UE_LOG(LogProjectYakuza, Error, TEXT("Could not update profile slot '%s'."), *DefaultProfileSlotName);
+		return false;
+	}
+
+	Profile = Updated.Get();
+	return true;
+}
+
+#if PLATFORM_WINDOWS && !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+bool UProjectYakuzaProfileSubsystem::ResetProfileForTesting()
+{
+	ISaveGameSystem* const SaveGameSystem = IPlatformFeaturesModule::Get().GetSaveGameSystem();
+	if (!SaveGameSystem)
+	{
+		UE_LOG(LogProjectYakuza, Error, TEXT("Could not reset the test profile: the platform save system is unavailable."));
+		return false;
+	}
+
+	using ESlotStatus = ISaveGameSystem::ESaveExistsResult;
+	const ESlotStatus SlotStatus = SaveGameSystem->DoesSaveGameExistWithResult(*DefaultProfileSlotName, DefaultProfileUserIndex);
+	if (SlotStatus == ESlotStatus::OK)
+	{
+		const FString BackupSlot = DefaultProfileSlotName + TEXT("_Backup_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		const FString Source = GetProfileSlotFilePath(DefaultProfileSlotName);
+		const FString Destination = GetProfileSlotFilePath(BackupSlot);
+		// Move the original bytes without overwriting any previous backup.
+		if (!::MoveFileExW(*Source, *Destination, MOVEFILE_WRITE_THROUGH))
+		{
+			const uint32 Error = ::GetLastError();
+			UE_LOG(LogProjectYakuza, Error, TEXT("Could not back up profile slot '%s' before reset (Win32 error %u)."),
+				*DefaultProfileSlotName, Error);
+			return false;
+		}
+	}
+	else if (SlotStatus != ESlotStatus::DoesNotExist)
+	{
+		UE_LOG(LogProjectYakuza, Error, TEXT("Could not check profile slot '%s' before reset (save system result %d)."),
+			*DefaultProfileSlotName, static_cast<int32>(SlotStatus));
+		return false;
+	}
+
+	Profile = NewObject<UProjectYakuzaSaveGame>(this);
+	LoadResult = EProjectYakuzaProfileLoadResult::NewProfile;
+	return true;
+}
+#endif

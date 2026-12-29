@@ -38,7 +38,7 @@ bool FProjectYakuzaProfileLoadTest::RunTest(const FString& Parameters)
 	Subsystem->LoadProfileFromSlot(SlotName, UserIndex);
 	TestEqual(TEXT("Missing slot creates a new profile"), Subsystem->GetLoadResult(), EProjectYakuzaProfileLoadResult::NewProfile);
 	TestTrue(TEXT("New profile balance is readable"), Subsystem->TryGetCurrencyBalance(Balance));
-	TestEqual(TEXT("New profile balance is zero"), Balance, int64{0});
+	TestEqual(TEXT("New profile uses the default balance"), Balance, GetDefault<UProjectYakuzaSaveGame>()->CurrencyBalance);
 	TestTrue(TEXT("New profile upgrade is readable"), Subsystem->TryGetPermanentUpgradeLevel(AttackSpeedTag, Level));
 	TestEqual(TEXT("New profile starts at level zero"), Level, 0);
 	TestFalse(TEXT("Loading a new profile does not create a save file"), UGameplayStatics::DoesSaveGameExist(SlotName, UserIndex));
