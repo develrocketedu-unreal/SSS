@@ -5,7 +5,8 @@
 #include "AbilitySystemComponent.h"
 #include "GameplayAbilitySpec.h"
 
-ABaseCharacter::ABaseCharacter()
+ABaseCharacter::ABaseCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
 {
 	PrimaryActorTick.bCanEverTick = false;
 
