@@ -873,6 +873,103 @@ bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
 	return CanOfferAugment(AugmentId, *Row);
 }
 
+bool UGrowthComponent::TryBuildWeaponMods(const TMap<FName, int32>& Ranks, FWeaponMods& OutMods) const
+{
+	// 기존 캐시를 재사용하면 강화 수치가 중복 누적될 수 있으므로
+	// 항상 기본 무기 상태에서 계산을 시작한다.
+	FWeaponMods Result;
+
+	// 보유한 증강이 없으면 기본 무기 수치를 반환한다.
+	if (Ranks.IsEmpty())
+	{
+		OutMods = Result;
+
+		return true;
+	}
+
+	// 보유 증강의 정의를 조회할 데이터테이블을 검증한다.
+	if (!IsValid(AugmentTable) || AugmentTable->GetRowStruct() != FAugmentRow::StaticStruct())
+	{
+		return false;
+	}
+
+	// TMap의 내부 저장 순서에 의존하지 않도록
+	// 증강 ID를 정렬하여 계산 순서를 고정한다.
+	TArray<FName> AugmentIds;
+	Ranks.GenerateKeyArray(AugmentIds);
+	AugmentIds.Sort(FNameLexicalLess());
+
+	for (const FName& AugmentId : AugmentIds)
+	{
+		// 현재 보유한 증강의 강화 단계를 조회한다.
+		const int32 Rank = Ranks.FindRef(AugmentId);
+
+		if (AugmentId.IsNone() || Rank < 1)
+		{
+			return false;
+		}
+
+		// 기존 증강 데이터테이블에서 증강 정의를 조회한다.
+		const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(
+			AugmentId, TEXT("UGrowthComponent::TryBuildWeaponMods"), false);
+
+		if (!Row || Rank > Row->MaxRank)
+		{
+			return false;
+		}
+
+		// 무기 개조가 없는 일반 증강은 계산 대상에서 제외한다.
+		if (Row->WeaponMod.IsNull())
+		{
+			continue;
+		}
+
+		// 현재 무기 개조는 패시브 증강에만 허용한다.
+		if (Row->Kind != EAugmentKind::Passive)
+		{
+			return false;
+		}
+
+		const FDataTableRowHandle& Handle = Row->WeaponMod;
+
+		// 잘못된 데이터테이블 및 불완전한 행 참조를 차단한다.
+		if (!IsValid(Handle.DataTable.Get()) || Handle.RowName.IsNone()
+			|| Handle.DataTable->GetRowStruct() != FWeaponModRow::StaticStruct())
+		{
+			return false;
+		}
+
+		// 증강에 연결된 무기 개조 설정을 조회한다.
+		const FWeaponModRow* WeaponRow = Handle.DataTable->FindRow<FWeaponModRow>(
+			Handle.RowName, TEXT("UGrowthComponent::TryBuildWeaponMods"), false);
+
+		if (!WeaponRow)
+		{
+			return false;
+		}
+
+		// 현재 강화 단계에 해당하는 수치만 계산한다.
+		// 이전 강화 단계의 수치는 별도로 누적하지 않는다.
+		FWeaponMods EvaluatedMods;
+
+		if (!WeaponRow->Evaluate(Rank, EvaluatedMods))
+		{
+			return false;
+		}
+
+		// 기존에 구현한 무기 개조 결합 규칙을 재사용한다.
+		if (!Result.TryCombine(EvaluatedMods))
+		{
+			return false;
+		}
+	}
+
+	// 모든 증강의 계산에 성공한 경우에만 결과를 전달한다.
+	OutMods = Result;
+
+	return true;
+}
+
 bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32 NewRank)
 {
 	// 패시브 증강의 공통 적용 조건을 확인한다.
@@ -885,14 +982,22 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 
 	const bool bHasAbility = Row.AbilityClass != nullptr;
 	const bool bHasEffect = Row.EffectClass != nullptr;
+	const bool bHasWeaponMod = !Row.WeaponMod.IsNull();
 
-	// GA와 GE 중 정확히 하나만 지정되어야 한다.
-	// 두 클래스가 모두 없거나 동시에 지정된 데이터는 차단한다.
-	if (bHasAbility == bHasEffect)
+	// GA와 GE의 동시 지정 및 적용할 효과가 없는 증강을 차단한다.
+	// 무기 개조는 GA 또는 GE와 함께 지정할 수 있다.
+	if ((bHasAbility && bHasEffect) || (!bHasAbility && !bHasEffect && !bHasWeaponMod))
 	{
-		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive application type: %s"),*AugmentId.ToString());
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid passive application type: %s"),*AugmentId.ToString());
 
 		return false;
+	}
+
+	// 순수 무기 개조 증강은 별도의 GAS 효과를 적용하지 않는다.
+	// 무기 개조 사전 계산 및 최종 캐시 갱신은 TrySelectAugment에서 처리한다.
+	if (!bHasAbility && !bHasEffect)
+	{
+		return true;
 	}
 
 	// 캐릭터가 기존에 보유한 ASC를 재사용한다.
@@ -1324,6 +1429,31 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	// 일반 증강만 기존 보유 단계에서 한 단계 증가시킨다.
 	const int32 NewRank = bReward ? 0 : GetAugmentRank(AugmentId) + 1;
 
+	// 무기 개조가 포함된 패시브를 선택했을 때만 재계산한다.
+	const bool bUpdatesWeaponMods = Row->Kind == EAugmentKind::Passive && !Row->WeaponMod.IsNull();
+
+	// 실제 선택이 확정되기 전까지 계산 결과를 임시 보관한다.
+	FWeaponMods NextWeaponMods;
+
+	if (bUpdatesWeaponMods)
+	{
+		// 기존 보유 상태를 변경하지 않고
+		// 증강 획득 또는 강화 이후의 상태를 미리 구성한다.
+		TMap<FName, int32> NextRanks = AugmentRanks;
+
+		// 이미 보유한 증강은 기존 단계를 새로운 단계로 교체한다.
+		NextRanks.Add(AugmentId, NewRank);
+
+		// GAS 효과를 적용하기 전에 무기 개조 계산 가능 여부를 확인한다.
+		// 계산 실패 시 기존 보유 상태와 선택권을 유지한다.
+		if (!TryBuildWeaponMods(NextRanks, NextWeaponMods))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Growth] Failed to build weapon mods: %s | Rank=%d"),*AugmentId.ToString(), NewRank);
+
+			return false;
+		}
+	}
+
 	bool bApplied = false;
 
 	// 증강 종류에 따라 효과 적용 방식을 구분
@@ -1357,6 +1487,13 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	if (!bReward)
 	{
 		AugmentRanks.Add(AugmentId, NewRank);
+	}
+
+	// 무기 개조 계산 및 기존 패시브 적용에 모두 성공한 경우에만
+	// 실제 공격에서 사용할 최종 캐시를 갱신한다.
+	if (bUpdatesWeaponMods)
+	{
+		CachedWeaponMods = NextWeaponMods;
 	}
 
 	// 선택이 완료된 후보 목록을 제거

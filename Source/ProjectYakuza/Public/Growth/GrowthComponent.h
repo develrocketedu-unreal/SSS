@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Growth/AugmentTypes.h"
+#include "Growth/WeaponModTypes.h"
 #include "Growth/UI/AugmentCardData.h"
 #include "ActiveGameplayEffectHandle.h"
 #include "GameplayAbilitySpecHandle.h"
@@ -119,6 +120,20 @@ public:
 	int32 GetAugmentRank(FName AugmentId) const;
 
 	/**
+	 * 현재 보유 중인 무기 개조 증강의 최종 계산 결과를 반환한다.
+	 *
+	 * 데이터테이블 조회 및 강화 단계별 재계산을 수행하지 않고
+	 * 증강 변경 시 갱신된 캐시를 반환한다.
+	 *
+	 * @return 현재 적용 중인 무기 개조 수치
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Weapon")
+	FWeaponMods GetWeaponMods() const
+	{
+		return CachedWeaponMods;
+	}
+
+	/**
 	 * 현재 선택 후보의 카드 표시 데이터를 생성한다.
 	 *
 	 * 증강의 정적 정보와 현재 보유 단계, 다음 단계의 효과 수치를 조회한다.
@@ -193,6 +208,9 @@ private:
 	// 외부에서 제거된 GameplayAbility의 오래된 핸들 복구 검증
 	friend class FAugmentStaleAbilityHandleTest;
 
+	// 무기 개조 재계산 및 캐싱 테스트의 공통 환경 구성
+	friend struct FWeaponModTestContext;
+
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -212,6 +230,12 @@ private:
 	// 예: AttackSpeed → 2 (급속 재장전 II)
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
+
+	// 현재 보유한 무기 개조 증강의 최종 계산 결과.
+	// 증강 획득 및 강화 시 갱신하며 기본 공격에서는 캐시를 재사용한다.
+	// 플레이 중 생성되는 파생 데이터이므로 에셋에 저장하지 않는다.
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Weapon")
+	FWeaponMods CachedWeaponMods;
 
 	// 현재 플레이어에게 제시된 증강 후보 목록.
 	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
@@ -292,16 +316,30 @@ private:
 	bool FillFallbacks(TArray<FName>& InOutOffers, TArray<FName>& Fallbacks);
 
 	/**
+	 * 지정된 증강 보유 목록을 기준으로 최종 무기 개조 수치를 계산한다.
+	 *
+	 * 증강 ID를 정렬하여 계산 순서를 고정하고,
+	 * 각 증강의 현재 강화 단계에 해당하는 수치만 결합한다.
+	 *
+	 * 계산 도중 오류가 발생하면 기존 캐시와 출력값을 변경하지 않는다.
+	 *
+	 * @param Ranks 계산 대상 증강 ID 및 강화 단계
+	 * @param OutMods 계산에 성공한 최종 무기 개조 수치
+	 * @return 전체 무기 개조 계산 성공 여부
+	 */
+	bool TryBuildWeaponMods(const TMap<FName, int32>& Ranks, FWeaponMods& OutMods) const;
+
+	/**
 	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
-	*
-	* 최초 획득 시 새로운 GameplayEffect를 적용하고,
-	* 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
-	*
-	* @param AugmentId 증강의 RowName
+	 *
+	 * 최초 획득 시 새로운 GameplayEffect를 적용하고,
+	 * 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
+	 *
+	 * @param AugmentId 증강의 RowName
 	 * @param Row 증강 정의 데이터
 	 * @param NewRank 적용할 강화 단계
-	* @return 효과 적용 또는 갱신 성공 여부
-	*/
+	 * @return 효과 적용 또는 갱신 성공 여부
+	 */
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
 
 	/**
