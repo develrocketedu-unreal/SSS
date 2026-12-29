@@ -17,4 +17,8 @@ namespace AugmentTags
 	// 체력 재생 증강의 주기당 회복량.
 	// 주기 실행 GameplayEffect의 Add 연산에 사용한다.
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(HealthRegen,"SetByCaller.Augment.HealthRegen","Health restored per periodic augment execution.");
+
+	// 즉시 회복형 보상에 전달할 최종 체력 회복량.
+	// GameplayEffect의 Health 속성 Add 연산에 사용한다.
+	UE_DEFINE_GAMEPLAY_TAG_COMMENT(HealAmount,"SetByCaller.Augment.HealAmount","Final health recovery amount granted by an instant augment.");
 }
