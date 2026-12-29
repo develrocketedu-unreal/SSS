@@ -249,15 +249,15 @@ bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDire
 		return false;
 	}
 
-	AEnemyCharacter* Target = Targeting->GetTargetForShot();
-
-	if (!IsValid(Target))
+	FVector Point;
+	// 적의 구현 방식과 관계없이 발사 시점에 확인한 월드 위치로 방향을 계산한다.
+	if (!Targeting->GetTargetForShot(Point))
 	{
 		return false;
 	}
 
 	OutPosition = AvatarActor->GetActorLocation();
-	OutDirection = (Target->GetActorLocation() - OutPosition).GetSafeNormal();
+	OutDirection = (Point - OutPosition).GetSafeNormal();
 
 	return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
 }

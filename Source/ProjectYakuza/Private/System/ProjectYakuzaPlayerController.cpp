@@ -20,14 +20,6 @@
 #include "ProjectYakuza.h"
 #include "UObject/UObjectGlobals.h"
 
-namespace
-{
-	constexpr double MoveUpdateIntervalSeconds = 0.10;
-	constexpr double MoveDestinationToleranceCm = 10.0;
-	constexpr double PathTurnSmoothingSeconds = 0.14;
-	constexpr double PathTurnToleranceDegrees = 1.0;
-}
-
 void AProjectYakuzaPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
@@ -186,7 +178,7 @@ void AProjectYakuzaPlayerController::SmoothPathSteering(UPathFollowingComponent*
 	const double TargetYaw = FMath::RadiansToDegrees(FMath::Atan2(MoveInput.Y, MoveInput.X));
 	const double CurrentYaw = PathSteeringYaw.Get(TargetYaw);
 	const double YawDelta = FMath::FindDeltaAngleDegrees(CurrentYaw, TargetYaw);
-	if (!bSmoothPathTurn || FMath::Abs(YawDelta) <= PathTurnToleranceDegrees)
+	if (!bSmoothPathTurn || PathTurnSmoothingSeconds <= 0.0 || FMath::Abs(YawDelta) <= PathTurnToleranceDegrees)
 	{
 		PathSteeringYaw = TargetYaw;
 		bSmoothPathTurn = false;

@@ -1,8 +1,10 @@
 ﻿#include "Combat/Enemy/EnemySpawner.h"
 
 #include "Character/EnemyCharacter.h"
+#include "Combat/Enemy/EnemyNavigation.h"
 #include "Combat/Wave/CombatManager.h"
-#include "Combat/Wave/EnemyStatScaling.h"
+#include "Combat/Wave/StageWaveData.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Components/SceneComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -24,12 +26,28 @@ AEnemySpawner::AEnemySpawner()
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 }
 
+bool FEnemyMovementSettings::IsValid() const
+{
+	const auto Positive = [](float Value) { return FMath::IsFinite(Value) && Value > 0.f; };
+	const auto NonNegative = [](float Value) { return FMath::IsFinite(Value) && Value >= 0.f; };
+	return Positive(PreferredStepLength) && MaxMovementSteps >= 1 && NonNegative(GroundClearance)
+		&& NonNegative(CornerClearanceRatio) && Positive(EdgeInset) && Positive(ProjectionHalfHeight)
+		&& Positive(StepSearchExtent) && Positive(CornerSearchExtent) && Positive(EdgeSearchExtent)
+		&& MaxPathQueriesPerFrame >= 1 && NonNegative(DirectRefreshInterval)
+		&& NonNegative(DetourRefreshInterval) && NonNegative(FailedPathRetryInterval)
+		&& FMath::IsFinite(CellSize) && CellSize >= 1.f
+		&& FMath::IsFinite(OccupiedCellScanRatio) && OccupiedCellScanRatio >= 1.f;
+}
+
 bool AEnemySpawner::HasValidLocationSettings() const
 {
 	return FMath::IsFinite(MinSpawnRadius) && FMath::IsFinite(MaxSpawnRadius)
 		&& MinSpawnRadius >= 0.f && MaxSpawnRadius > MinSpawnRadius
 		&& FMath::IsWithinInclusive(MaxSpawnAttempts, 1, 100)
 		&& !NavProjectionExtent.ContainsNaN() && NavProjectionExtent.GetMin() > 0.0
+		&& FMath::IsFinite(GroundTraceHalfHeight) && GroundTraceHalfHeight > 0.f
+		&& FMath::IsFinite(MaxGroundHeightDifference) && MaxGroundHeightDifference >= 0.f
+		&& MovementSettings.IsValid()
 		&& FMath::IsFinite(ScreenMargin) && ScreenMargin >= 0.f;
 }
 
@@ -62,7 +80,9 @@ void AEnemySpawner::ReleaseManager(ACombatManager* Manager)
 
 int32 AEnemySpawner::GetAliveEnemyCount() const
 {
-	int32 Count = 0;
+	const auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>();
+	// 두 생성 방식이 하나의 생존 상한을 공유하므로 보스와 일반 적을 모두 센다.
+	int32 Count = Mass ? Mass->Count() : 0;
 
 	for (const TWeakObjectPtr<AEnemyCharacter>& Enemy : AliveEnemies)
 	{
@@ -78,6 +98,10 @@ int32 AEnemySpawner::GetAliveEnemyCount() const
 void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ActiveManager.Reset();
+	if (auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>())
+	{
+		Mass->Clear();
+	}
 	AliveEnemies.Reset();
 	
 	Super::EndPlay(EndPlayReason);
@@ -86,12 +110,20 @@ void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass,
     ACombatManager* Requester, const FEnemyStatScaling& Scaling)
 {
+    FEnemySpawnEntry Entry;
+    Entry.EnemyClass = InEnemyClass;
+    return TrySpawnEnemy(Entry, Requester, Scaling).Actor.Get();
+}
+
+FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+    const FEnemyStatScaling& Scaling)
+{
     UWorld* World = GetWorld();
     if (!World || !HasAuthority() || !IsControlledBy(Requester) || !HasActorBegunPlay() || IsActorBeingDestroyed()
-        || bSpawning || AliveEnemies.Num() >= HardMaxAliveEnemies || !HasValidLocationSettings()
-        || !IsValid(InEnemyClass.Get()) || InEnemyClass->HasAnyClassFlags(CLASS_Abstract))
+        || bSpawning || GetAliveEnemyCount() >= HardMaxAliveEnemies || !HasValidLocationSettings()
+        || !Scaling.IsValid())
     {
-        return nullptr;
+        return {};
     }
 
     // 새 적의 BeginPlay에서 다시 스폰을 요청해도 중복 생성하지 않는다.
@@ -100,42 +132,49 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
     if (!IsValid(PlayerController))
     {
-        return nullptr;
+        return {};
     }
 
     ACharacter* Player = Cast<ACharacter>(PlayerController->GetPawn());
 
     if (!IsValid(Player))
     {
-        return nullptr;
+        return {};
     }
 
     UNavigationSystemV1* NavSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
 
     if (!NavSystem)
     {
-        return nullptr;
+        return {};
     }
 
-    const AEnemyCharacter* EnemyCDO = InEnemyClass.GetDefaultObject();
-
-    if (!IsValid(EnemyCDO) || !EnemyCDO->CanApplySpawnScaling(Scaling))
+    auto* Mass = World->GetSubsystem<UMassEnemySubsystem>();
+    float CapsuleHalfHeight, CapsuleRadius, FloorZ;
+    FNavAgentProperties AgentProps;
+    if (Entry.bUseMass)
     {
-        return nullptr;
+        if (!Mass || !Entry.MassEnemy.IsConfigured())
+        {
+            return {};
+        }
+        CapsuleHalfHeight = Entry.MassEnemy.HalfHeight;
+        CapsuleRadius = Entry.MassEnemy.Radius;
+        FloorZ = Entry.MassEnemy.WalkableFloorZ;
     }
-
-    const UCapsuleComponent* EnemyCapsule = EnemyCDO->GetCapsuleComponent();
-    const UCharacterMovementComponent* EnemyMovement = EnemyCDO->GetCharacterMovement();
-
-    if (!EnemyCapsule || !EnemyMovement)
+    else
     {
-        return nullptr;
+        const auto* CDO = Entry.EnemyClass.GetDefaultObject();
+        if (!IsValid(CDO) || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract)
+            || !CDO->CanApplySpawnScaling(Scaling) || !CDO->GetCapsuleComponent() || !CDO->GetCharacterMovement())
+        {
+            return {};
+        }
+        CapsuleHalfHeight = CDO->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        CapsuleRadius = CDO->GetCapsuleComponent()->GetScaledCapsuleRadius();
+        FloorZ = CDO->GetCharacterMovement()->GetWalkableFloorZ();
+        AgentProps = CDO->GetCharacterMovement()->GetNavAgentPropertiesRef();
     }
-
-    const float CapsuleHalfHeight = EnemyCapsule->GetScaledCapsuleHalfHeight();
-    const float CapsuleRadius = EnemyCapsule->GetScaledCapsuleRadius();
-
-    FNavAgentProperties AgentProps = EnemyMovement->GetNavAgentPropertiesRef();
 
     AgentProps.AgentRadius = CapsuleRadius;
     AgentProps.AgentHeight = CapsuleHalfHeight * 2.0f;
@@ -144,7 +183,7 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
     if (!NavData)
     {
-        return nullptr;
+        return {};
     }
 
     const FVector PlayerLocation = Player->GetActorLocation();
@@ -160,7 +199,7 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
         NavProjectionExtent,
         NavData))
     {
-        return nullptr;
+        return {};
     }
 
     FActorSpawnParameters SpawnParams;
@@ -199,6 +238,17 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
             continue;
         }
 
+        // 경계 보정 이후의 위치로 거리, 바닥, 경로, 점유를 모두 검사한다.
+        if (Entry.bUseMass && EnemyNavigation::IsBlockedStart(*NavData, CandidateNavLocation))
+        {
+            FNavLocation Inside;
+            if (!EnemyNavigation::FindInset(*NavData, CandidateNavLocation, MovementSettings, Inside))
+            {
+                continue;
+            }
+            CandidateNavLocation = Inside;
+        }
+
         // 2. NavMesh 보정 후 스폰 거리 재검사
         const double DistanceSquared = FVector::DistSquared2D(PlayerLocation, CandidateNavLocation.Location);
 
@@ -208,8 +258,9 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
         }
 
         // 3. 실제 바닥 위치 검사
-        const FVector TraceStart = CandidateNavLocation.Location + FVector(0.0f, 0.0f, 100.0f);
-        const FVector TraceEnd = CandidateNavLocation.Location - FVector(0.0f, 0.0f, 100.0f);
+        const FVector GroundProbe(0, 0, GroundTraceHalfHeight);
+        const FVector TraceStart = CandidateNavLocation.Location + GroundProbe;
+        const FVector TraceEnd = CandidateNavLocation.Location - GroundProbe;
 
         FCollisionObjectQueryParams ObjectQueryParams;
         ObjectQueryParams.AddObjectTypesToQuery(ECC_WorldStatic);
@@ -227,17 +278,17 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
             continue;
         }
 
-        if (GroundHit.ImpactNormal.Z < EnemyMovement->GetWalkableFloorZ())
+        if (GroundHit.ImpactNormal.Z < FloorZ)
         {
             continue;
         }
 
-        if (FMath::Abs(GroundHit.ImpactPoint.Z - CandidateNavLocation.Location.Z) > 50.0)
+        if (FMath::Abs(GroundHit.ImpactPoint.Z - CandidateNavLocation.Location.Z) > MaxGroundHeightDifference)
         {
             continue;
         }
 
-        const FVector SpawnLocation = GroundHit.ImpactPoint + FVector(0.0f, 0.0f, CapsuleHalfHeight + 2.0f);
+        const FVector SpawnLocation = GroundHit.ImpactPoint + FVector(0, 0, CapsuleHalfHeight + MovementSettings.GroundClearance);
 
         // 4. 화면 외부 검사
         if (bSpawnOutsideScreen && !IsOutsidePlayerScreen(PlayerController, SpawnLocation))
@@ -260,9 +311,24 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
         }
 
         // 6. 충돌하지 않는 경우에만 실제 스폰
+        // 월드 충돌 검사에 잡히지 않는 Mass 캡슐도 Actor와 Mass 양쪽의 스폰 자리를 차지한다.
+        if (Mass && Mass->Overlaps(SpawnLocation, CapsuleRadius, CapsuleHalfHeight))
+        {
+            continue;
+        }
+        if (Entry.bUseMass)
+        {
+            if (World->OverlapBlockingTestByChannel(SpawnLocation, FQuat::Identity, ECC_Pawn,
+                FCollisionShape::MakeCapsule(CapsuleRadius, CapsuleHalfHeight)))
+            {
+                continue;
+            }
+            return Mass->Spawn(*this, Entry.MassEnemy, Scaling, SpawnLocation, *NavData);
+        }
+
         AEnemyCharacter* Enemy =
             World->SpawnActor<AEnemyCharacter>(
-                InEnemyClass,
+                Entry.EnemyClass,
                 SpawnLocation,
                 FRotator::ZeroRotator,
                 SpawnParams);
@@ -274,14 +340,14 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
         if (!IsValid(this) || !HasActorBegunPlay() || Enemy->IsDead())
         {
-            return nullptr;
+            return {};
         }
 
         AliveEnemies.Add(Enemy);
         UE_LOG(LogProjectYakuza, Verbose, TEXT("%s spawned %s, alive: %d"), *GetName(), *Enemy->GetName(), AliveEnemies.Num());
-        return Enemy;
+        return { Enemy, nullptr, {} };
     }
-    return nullptr;
+    return {};
 }
 
 int32 AEnemySpawner::RefreshAliveEnemyCount()
@@ -291,7 +357,7 @@ int32 AEnemySpawner::RefreshAliveEnemyCount()
 		{
 			return !Enemy.IsValid() || Enemy->IsDead();
 		}, EAllowShrinking::No);
-	return AliveEnemies.Num();
+	return GetAliveEnemyCount();
 }
 
 bool AEnemySpawner::IsOutsidePlayerScreen(const APlayerController* PlayerController, const FVector& Location) const
