@@ -12,6 +12,8 @@
 #include "Character/EnemyCharacter.h"
 #include "Character/ProjectYakuzaCharacter.h"
 #include "Combat/Targeting/TargetingComponent.h"
+#include "Growth/GrowthComponent.h"
+#include "Growth/WeaponModTypes.h"
 #include "ProjectYakuza.h"
 
 UGA_BasicFire::UGA_BasicFire()
@@ -228,7 +230,83 @@ bool UGA_BasicFire::FireProjectile()
 	Params.Damage = ProjectileDamage;
 	Params.DamageEffectClass = DamageEffectClass;
 
-	return ProjectileSubsystem->SpawnProjectile(Params);
+	// 기존 타기팅 및 기본 공격 설정을 유지하고
+	// 무기 개조 적용과 실제 투사체 생성을 위임한다.
+	return FireWithWeaponMods(ProjectileSubsystem, Params);
+}
+
+bool UGA_BasicFire::FireWithWeaponMods(UProjectileSubsystem* ProjectileSubsystem, const FProjectileSpawnParams& Params)
+{
+	// 발사 처리에 필요한 객체를 먼저 검증한다.
+	if (!IsValid(ProjectileSubsystem) || !IsValid(Params.SourceActor))
+	{
+		return false;
+	}
+
+	// 플레이어가 보유한 무기 개조 증강의 최종 수치를 조회한다.
+	// 개별 증강 데이터는 매 발사마다 다시 계산하지 않고
+	// GrowthComponent에서 관리하는 캐시를 재사용한다.
+	const UGrowthComponent* Growth = Params.SourceActor->FindComponentByClass<UGrowthComponent>();
+
+	// 성장 컴포넌트가 없는 캐릭터도
+	// 기존 기본 공격을 정상적으로 사용할 수 있도록 한다.
+	if (!IsValid(Growth))
+	{
+		return ProjectileSubsystem->SpawnProjectile(Params);
+	}
+
+	const FWeaponMods WeaponMods = Growth->GetWeaponMods();
+
+	// 기본 투사체 데이터에 무기 개조 수치를 적용한다.
+	// 피해량, 탄속, 사거리 및 충돌 반경을 계산하며
+	// 발사 주체와 GameplayEffect 설정은 그대로 유지한다.
+	FProjectileSpawnParams ModifiedParams;
+
+	if (!WeaponMods.TryApplyToProjectile(Params, ModifiedParams))
+	{
+		// 잘못된 무기 개조 데이터로 인해
+		// 플레이어의 기본 공격 전체가 중단되는 것을 방지한다.
+		return ProjectileSubsystem->SpawnProjectile(Params);
+	}
+
+	// 단일 탄환은 별도의 방향 배열을 생성하지 않고
+	// 기존 조준 방향과 개조된 투사체 수치를 사용한다.
+	if (WeaponMods.ExtraProjectiles == 0)
+	{
+		return ProjectileSubsystem->SpawnProjectile(ModifiedParams);
+	}
+
+	// 추가 탄환 수와 확산각을 기준으로
+	// 각 투사체의 발사 방향을 계산한다.
+	TArray<FVector> FireDirections;
+
+	if (!WeaponMods.TryBuildFireDirections(Params.Direction, FireDirections))
+	{
+		// 발사 방향 계산 실패 시 부분적으로 적용된 개조 수치를
+		// 사용하지 않고 기존 기본 공격으로 복귀한다.
+		return ProjectileSubsystem->SpawnProjectile(Params);
+	}
+
+	// 하나 이상의 투사체가 정상적으로 생성되었는지 기록한다.
+	bool bFiredAny = false;
+
+	// 동일한 발사 수치를 재사용하고
+	// 각 투사체의 발사 방향만 교체한다.
+	for (const FVector& Direction : FireDirections)
+	{
+		ModifiedParams.Direction = Direction;
+
+		// 일부 투사체 생성에 실패하더라도
+		// 나머지 투사체의 발사는 계속 시도한다.
+		if (ProjectileSubsystem->SpawnProjectile(ModifiedParams))
+		{
+			bFiredAny = true;
+		}
+	}
+
+	// 다중 발사도 한 번의 기본 공격으로 처리한다.
+	// 공격 연출 및 다음 공격 예약은 기존 공격 루프에서 담당한다.
+	return bFiredAny;
 }
 
 bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDirection) const

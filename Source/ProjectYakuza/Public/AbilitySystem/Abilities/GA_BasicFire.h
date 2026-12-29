@@ -10,8 +10,10 @@ class UAbilitySystemComponent;
 class UWorld;
 class UGameplayEffect;
 class UTargetingComponent;
+class UProjectileSubsystem;
 
 struct FOnAttributeChangeData;
+struct FProjectileSpawnParams;
 
 UCLASS(Abstract, Blueprintable)
 class PROJECTYAKUZA_API UGA_BasicFire : public UGameplayAbility
@@ -61,6 +63,27 @@ protected:
 	TSubclassOf<UGameplayEffect> DamageEffectClass;
 	
 private:
+	/**
+	 * 기본 투사체 데이터에 발사 주체의 무기 개조 수치를 적용한다.
+	 *
+	 * 성장 컴포넌트가 없거나 무기 개조 계산에 실패한 경우
+	 * 기존 기본 공격 데이터를 사용하여 발사한다.
+	 *
+	 * @param ProjectileSubsystem 투사체 생성 및 관리를 담당하는 서브시스템
+	 * @param Params 기본 공격의 투사체 발사 데이터
+	 * @return 하나 이상의 투사체 생성 성공 여부
+	 */
+	static bool FireWithWeaponMods(UProjectileSubsystem* ProjectileSubsystem, const FProjectileSpawnParams& Params);
+
+#if WITH_DEV_AUTOMATION_TESTS
+	// 실제 기본 공격의 무기 개조 적용 및 발사 경로를
+	// 자동화 테스트에서 직접 검증하기 위한 접근 권한이다.
+	friend class FBasicFireDefaultTest;
+	friend class FBasicFireMultiShotTest;
+	friend class FBasicFireUpgradeTest;
+	friend class FBasicFireFallbackTest;
+#endif
+
 	void FireAndScheduleNext();
 	bool FireProjectile();
 	bool CalculateAimDirection(FVector& OutPosition, FVector& OutDirection) const;

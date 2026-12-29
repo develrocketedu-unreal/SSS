@@ -15,6 +15,8 @@
 #include "Abilities/GameplayAbility.h"
 #include "AbilitySystem/Abilities/GA_BasicFire.h"
 #include "AbilitySystemComponent.h"
+#include "Combat/Projectile/ProjectileSubsystem.h"
+#include "Combat/Projectile/ProjectileTypes.h"
 #include "GameplayAbilitySpec.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
@@ -2301,7 +2303,90 @@ struct FWeaponModTestContext : public AugmentTest::FPassiveTestContext
 	{
 		return Growth->AugmentTable->FindRow<FAugmentRow>(AugmentId, TEXT("FWeaponModTestContext::FindAugment"), false);
 	}
+
+	/**
+	 * 무기 개조 계산 실패 시 기본 공격으로 복귀하는지 검증하기 위해
+	 * 테스트 전용 무기 개조 캐시를 직접 설정한다.
+	 *
+	 * 정상적인 증강 선택 과정에서는 잘못된 데이터가 차단되므로
+	 * 방어 코드 검증에 한해 비정상 상태를 구성한다.
+	 */
+	void SetWeaponModsForTest(const FWeaponMods& Mods)
+	{
+		Growth->CachedWeaponMods = Mods;
+	}
 };
+
+namespace BasicFireTest
+{
+	/**
+	 * 실제 ProjectileSubsystem의 투사체 생성 조건을 만족하는
+	 * 테스트용 기본 발사 데이터를 생성한다.
+	 *
+	 * 테스트 World에 생성된 Actor를 발사 주체로 사용한다.
+	 */
+	static FProjectileSpawnParams MakeParams(AActor* SourceActor)
+	{
+		FProjectileSpawnParams Params;
+
+		// 실제 테스트 World에 소속된 발사 주체를 지정한다.
+		Params.SourceActor = SourceActor;
+
+		// 타기팅 과정과 분리하여 발사 처리만 검증한다.
+		Params.Position = FVector(0.0, 0.0, 100.0);
+		Params.Direction = FVector::ForwardVector;
+
+		// 기본 공격의 C++ 기본 수치를 기준으로 설정한다.
+		Params.Speed = 1800.0f;
+		Params.LifeTime = 2.0f;
+		Params.CollisionRadius = 8.0f;
+		Params.Damage = 20.0f;
+
+		// 투사체 생성에 필요한 GameplayEffect 클래스 참조를 제공한다.
+		// 이번 테스트에서는 실제 명중 및 피해 적용까지 수행하지 않는다.
+		Params.DamageEffectClass = UGameplayEffect::StaticClass();
+
+		return Params;
+	}
+
+	/**
+	 * 실제 발사 함수를 실행하고 활성 투사체 수의 증가량을 검증한다.
+	 *
+	 * 테스트 도중 World Tick을 진행하지 않으므로
+	 * 생성된 투사체가 이동 또는 소멸하기 전 상태를 확인할 수 있다.
+	 */
+	template <typename TFireFunction>
+	static bool VerifyShot(FAutomationTestBase& Test, const FString& Label, UProjectileSubsystem* Subsystem,
+		const FProjectileSpawnParams& Params, int32 ExpectedCount, TFireFunction FireFunction)
+	{
+		if (!Test.TestNotNull(Label + TEXT(" - 투사체 서브시스템 확인"), Subsystem))
+		{
+			return false;
+		}
+
+		// 이번 공격 이전에 존재하던 투사체 수를 기록한다.
+		const int32 Before = Subsystem->GetActiveProjectileCount();
+
+		// 실제 기본 공격의 무기 개조 적용 및 발사 함수를 실행한다.
+		const bool bFired = FireFunction(Subsystem, Params);
+
+		// 이전 공격에서 생성된 투사체를 제외하고
+		// 현재 공격에서 새로 생성된 투사체 수만 계산한다.
+		const int32 After = Subsystem->GetActiveProjectileCount();
+		const int32 SpawnedCount = After - Before;
+
+		bool bPassed = true;
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 발사 성공"), bFired);
+
+		bPassed &= Test.TestEqual(Label + TEXT(" - 실제 생성 탄환 수"), SpawnedCount, ExpectedCount);
+
+		Test.AddInfo(FString::Printf(TEXT("[BasicFire] %s | Expected=%d | Spawned=%d | Passed=%s"),
+			*Label,ExpectedCount,SpawnedCount,bPassed ? TEXT("True") : TEXT("False")));
+
+		return bPassed;
+	}
+}
 
 /**
  * 현재 보유한 여러 증강을 기준으로
@@ -2723,6 +2808,286 @@ bool FAugmentWeaponModCompositeTest::RunTest(const FString& Parameters)
 		ASC->GetActivatableAbilities().Num()));
 
 	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireDefaultTest, "ProjectYakuza.Growth.BasicFire.Default",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireDefaultTest::RunTest(const FString& Parameters)
+{
+	FWeaponModTestContext Context;
+
+	// 테스트 성공 여부와 관계없이 임시 World를 정리한다.
+	ON_SCOPE_EXIT
+	{
+		Context.Cleanup();
+	};
+
+	if (!TestTrue(TEXT("기본 공격 테스트 환경 생성"),
+		Context.InitializeWeaponTest()))
+	{
+		return false;
+	}
+
+	UProjectileSubsystem* Subsystem = Context.World->GetSubsystem<UProjectileSubsystem>();
+
+	if (!TestNotNull(TEXT("투사체 서브시스템 생성"), Subsystem))
+	{
+		return false;
+	}
+
+	bool bPassed = true;
+
+	// 1. 성장 컴포넌트가 없는 기존 Actor를 생성한다.
+	AActor* PlainActor = Context.World->SpawnActor<AActor>();
+
+	if (!TestNotNull(TEXT("일반 Actor 생성"), PlainActor))
+	{
+		return false;
+	}
+
+	const FProjectileSpawnParams PlainParams = BasicFireTest::MakeParams(PlainActor);
+
+	// 성장 시스템이 없는 경우에도 기존 기본 공격을 유지해야 한다.
+	bPassed &= BasicFireTest::VerifyShot(*this, TEXT("NoGrowth"), Subsystem, PlainParams, 1, &UGA_BasicFire::FireWithWeaponMods);
+
+	// 2. 성장 컴포넌트는 존재하지만 무기 개조는 없는 상태이다.
+	const FProjectileSpawnParams GrowthParams = BasicFireTest::MakeParams(Context.Owner);
+
+	bPassed &= TestEqual(TEXT("초기 추가 탄환 수"), Context.Growth->GetWeaponMods().ExtraProjectiles, 0);
+
+	bPassed &= BasicFireTest::VerifyShot(*this, TEXT("NoWeaponMods"), Subsystem,
+		GrowthParams, 1, &UGA_BasicFire::FireWithWeaponMods);
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireMultiShotTest, "ProjectYakuza.Growth.BasicFire.MultiShot",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireMultiShotTest::RunTest(const FString& Parameters)
+{
+	FWeaponModTestContext Context;
+
+	ON_SCOPE_EXIT
+	{
+		Context.Cleanup();
+	};
+
+	if (!TestTrue(TEXT("다중 발사 테스트 환경 생성"), Context.InitializeWeaponTest()))
+	{
+		return false;
+	}
+
+	UProjectileSubsystem* Subsystem = Context.World->GetSubsystem<UProjectileSubsystem>();
+
+	if (!TestNotNull(TEXT("투사체 서브시스템 생성"), Subsystem))
+	{
+		return false;
+	}
+
+	// 기존 임시 무기 개조 테이블의 다중 발사 증강을 선택한다.
+	Context.PrepareSelection(Context.MultiId);
+
+	if (!TestTrue(TEXT("다중 발사 증강 선택 성공"), Context.Growth->TrySelectAugment(Context.MultiId)))
+	{
+		return false;
+	}
+
+	// 실제 증강 선택 과정에서 무기 개조 캐시가 갱신되었는지 확인한다.
+	if (!TestEqual(TEXT("추가 탄환 캐시 갱신"), Context.Growth->GetWeaponMods().ExtraProjectiles, 2))
+	{
+		return false;
+	}
+
+	const FProjectileSpawnParams Params = BasicFireTest::MakeParams(Context.Owner);
+
+	// 기본 탄환 1발과 추가 탄환 2발이 실제로 생성되어야 한다.
+	return BasicFireTest::VerifyShot(*this, TEXT("MultiShot"), Subsystem, Params, 3, &UGA_BasicFire::FireWithWeaponMods);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireUpgradeTest, "ProjectYakuza.Growth.BasicFire.Upgrade",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireUpgradeTest::RunTest(const FString& Parameters)
+{
+	FWeaponModTestContext Context;
+
+	ON_SCOPE_EXIT
+	{
+		Context.Cleanup();
+	};
+
+	if (!TestTrue(TEXT("다중 발사 강화 테스트 환경 생성"), Context.InitializeWeaponTest()))
+	{
+		return false;
+	}
+
+	UProjectileSubsystem* Subsystem = Context.World->GetSubsystem<UProjectileSubsystem>();
+
+	if (!TestNotNull(TEXT("투사체 서브시스템 생성"), Subsystem))
+	{
+		return false;
+	}
+
+	// 강화 단계별 추가 탄환 수를 제공하는 임시 커브를 생성한다.
+	// 실제 프로젝트 CurveTable 에셋은 변경하지 않는다.
+	TStrongObjectPtr<UCurveTable> CurveTable(NewObject<UCurveTable>());
+
+	if (!TestNotNull(TEXT("강화 단계 커브 생성"), CurveTable.Get()))
+	{
+		return false;
+	}
+
+	const FName CurveName(TEXT("TestFireProjectiles"));
+
+	FRichCurve& Curve = CurveTable->AddRichCurve(CurveName);
+
+	Curve.AddKey(1.0f, 2.0f);
+	Curve.AddKey(2.0f, 4.0f);
+	Curve.AddKey(3.0f, 6.0f);
+
+	// 강화 단계별 탄환 수와 확산각을 가진 무기 개조 데이터를 구성한다.
+	FWeaponModRow WeaponRow;
+
+	WeaponRow.ExtraProjectiles.Value = 1.0f;
+	WeaponRow.ExtraProjectiles.Curve.CurveTable = CurveTable.Get();
+	WeaponRow.ExtraProjectiles.Curve.RowName = CurveName;
+
+	// 실제 확산 방향 계산 경로도 실행되도록 설정한다.
+	WeaponRow.SpreadAngle.Value = 60.0f;
+
+	const FName WeaponName(TEXT("TestFireBarrels"));
+	const FName AugmentId(TEXT("TestFireUpgrade"));
+
+	Context.WeaponTable->AddRow(WeaponName, WeaponRow);
+
+	Context.AddWeaponAugment(AugmentId, WeaponName);
+
+	const FProjectileSpawnParams Params = BasicFireTest::MakeParams(Context.Owner);
+
+	bool bPassed = true;
+
+	// 동일 증강을 연속으로 획득하여 단계별 발사 수를 검증한다.
+	for (int32 Rank = 1; Rank <= 3; ++Rank)
+	{
+		Context.PrepareSelection(AugmentId);
+
+		if (!TestTrue(FString::Printf(TEXT("%d단계 증강 선택 성공"), Rank), Context.Growth->TrySelectAugment(AugmentId)))
+		{
+			return false;
+		}
+
+		const FWeaponMods Mods = Context.Growth->GetWeaponMods();
+
+		// 동일 증강의 이전 단계 수치가 중복 합산되지 않아야 한다.
+		bPassed &= TestEqual(FString::Printf(TEXT("%d단계 보유 상태"), Rank), Context.Growth->GetAugmentRank(AugmentId), Rank);
+
+		bPassed &= TestEqual(FString::Printf(TEXT("%d단계 추가 탄환 수"), Rank), Mods.ExtraProjectiles, Rank * 2);
+
+		// 기본 탄환 1발을 포함한 최종 발사 수를 계산한다.
+		const int32 ExpectedCount = 1 + Rank * 2;
+
+		bPassed &= BasicFireTest::VerifyShot(*this, FString::Printf(TEXT("UpgradeRank%d"), Rank), Subsystem,
+			Params, ExpectedCount, &UGA_BasicFire::FireWithWeaponMods);
+	}
+
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireFallbackTest, "ProjectYakuza.Growth.BasicFire.Fallback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireFallbackTest::RunTest(const FString& Parameters)
+{
+	FWeaponModTestContext Context;
+
+	ON_SCOPE_EXIT
+	{
+		Context.Cleanup();
+	};
+
+	if (!TestTrue(TEXT("기본 공격 복귀 테스트 환경 생성"), Context.InitializeWeaponTest()))
+	{
+		return false;
+	}
+
+	UProjectileSubsystem* Subsystem = Context.World->GetSubsystem<UProjectileSubsystem>();
+
+	if (!TestNotNull(TEXT("투사체 서브시스템 생성"), Subsystem))
+	{
+		return false;
+	}
+
+	const FProjectileSpawnParams Params = BasicFireTest::MakeParams(Context.Owner);
+
+	bool bPassed = true;
+
+	// 테스트 전용 캐시에 비정상 데이터를 설정하고
+	// 기본 탄환 1발로 복귀하는지 공통으로 확인한다.
+	const auto VerifyFallback = [this, &Context, &Params, Subsystem, &bPassed]
+		(const FString& Label, const FWeaponMods& InvalidMods)
+	{
+		Context.SetWeaponModsForTest(InvalidMods);
+
+		bPassed &= BasicFireTest::VerifyShot(*this, Label, Subsystem, Params, 1, &UGA_BasicFire::FireWithWeaponMods);
+	};
+
+	// 1. 투사체 수치 계산에 실패하는 경우.
+	{
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = 2;
+		Mods.DamageMultiplier = 0.0f;
+
+		VerifyFallback(TEXT("InvalidDamage"), Mods);
+	}
+
+	// 2. 추가 탄환 수가 음수인 경우.
+	{
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = -1;
+
+		VerifyFallback(TEXT("NegativeProjectiles"), Mods);
+	}
+
+	// 3. 최대 허용 발사 수를 초과하는 경우.
+	{
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = 64;
+
+		VerifyFallback(TEXT("ProjectileOverflow"), Mods);
+	}
+
+	// 4. 발사 방향 계산에 실패하는 경우.
+	{
+		FWeaponMods Mods;
+		Mods.ExtraProjectiles = 2;
+		Mods.SpreadAngle = 361.0f;
+
+		VerifyFallback(TEXT("InvalidSpread"), Mods);
+	}
+
+	// 정상적인 무기 개조 상태로 복구한다.
+	Context.SetWeaponModsForTest(FWeaponMods{});
+
+	// 5. 발사 주체가 존재하지 않으면 발사를 차단해야 한다.
+	const int32 Before = Subsystem->GetActiveProjectileCount();
+
+	FProjectileSpawnParams InvalidParams = Params;
+	InvalidParams.SourceActor = nullptr;
+
+	bPassed &= TestFalse(TEXT("발사 주체 누락 시 발사 차단"), UGA_BasicFire::FireWithWeaponMods(Subsystem, InvalidParams));
+
+	// 6. 투사체 서브시스템이 존재하지 않으면 발사를 차단한다.
+	bPassed &= TestFalse(TEXT("서브시스템 누락 시 발사 차단"), UGA_BasicFire::FireWithWeaponMods(nullptr, Params));
+
+	// 발사 실패 시 잘못된 투사체가 추가되지 않아야 한다.
+	bPassed &= TestEqual(TEXT("발사 실패 시 투사체 수 유지"), Subsystem->GetActiveProjectileCount(), Before);
+
+	AddInfo(FString::Printf(TEXT("[BasicFireFallback] FallbackCases=4 | RejectedCases=2 | Passed=%s"),
+		bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
 }
 
 #endif // WITH_EDITOR
