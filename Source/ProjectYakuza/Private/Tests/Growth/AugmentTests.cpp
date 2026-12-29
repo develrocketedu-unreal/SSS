@@ -21,6 +21,7 @@
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
 #include "GrowthTestHelpers.h"
+#include <limits>
 
 // 실제 투사체 충돌 및 피해 적용 검증
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
@@ -2317,15 +2318,22 @@ struct FWeaponModTestContext : public AugmentTest::FPassiveTestContext
 	}
 
 	/**
-	 * 무기 개조 계산 실패 시 기본 공격으로 복귀하는지 검증하기 위해
-	 * 테스트 전용 무기 개조 캐시를 직접 설정한다.
-	 *
-	 * 정상적인 증강 선택 과정에서는 잘못된 데이터가 차단되므로
-	 * 방어 코드 검증에 한해 비정상 상태를 구성한다.
+	 * 지정한 성장 컴포넌트에 테스트용 무기 개조 수치를 설정한다.
+	 * 실제 증강 추첨과 강화 과정을 생략하고
+	 * 기본 공격의 무기 개조 연동만 독립적으로 검증한다.
+	 */
+	static void SetCachedMods(UGrowthComponent& TargetGrowth, const FWeaponMods& Mods)
+	{
+		TargetGrowth.CachedWeaponMods = Mods;
+	}
+
+	/**
+	 * 기존 테스트 환경의 성장 컴포넌트에
+	 * 테스트용 무기 개조 수치를 설정한다.
 	 */
 	void SetWeaponModsForTest(const FWeaponMods& Mods)
 	{
-		Growth->CachedWeaponMods = Mods;
+		SetCachedMods(*Growth, Mods);
 	}
 };
 
@@ -2726,6 +2734,107 @@ namespace BasicFireTest
 			Target,
 			TargetLocation,
 			BeforeHealth);
+	}
+
+	/**
+	 * 실제 기본 공격 발사 함수를 통해 생성된 투사체의
+	 * 생성 수, 충돌 이후 잔여 수, 누적 피해량을 검증한다.
+	 *
+	 * 기존 Mass 테스트 환경과 투사체 서브시스템을 재사용한다.
+	 */
+	template <typename TFireFunction>
+	static bool VerifyBasicFireDamage(FAutomationTestBase& Test, const FString& Label, const FWeaponMods& Mods,
+		float Distance, int32 ExpectedShots, int32 ExpectedRemaining, float ExpectedDamage, TFireFunction FireFunction)
+	{
+		return WithMassTarget(Test, [&](UWorld* World, AEnemyCharacter* Source,
+				UMassEnemySubsystem* Mass, const FEnemyTarget& Target, const FVector& TargetLocation, float BeforeHealth)
+			{
+				// 테스트 공격자가 기존 성장 컴포넌트를 보유하고 있다면 재사용한다.
+				UGrowthComponent* Growth = Source->FindComponentByClass<UGrowthComponent>();
+
+				// 성장 컴포넌트가 없는 경우 테스트 환경에서만 생성한다.
+				if (!Growth)
+				{
+					Growth = NewObject<UGrowthComponent>(Source);
+					Growth->RegisterComponent();
+				}
+
+				if (!Test.TestTrue(Label + TEXT(" 성장 컴포넌트 준비"), IsValid(Growth) && Growth->IsRegistered()))
+				{
+					return false;
+				}
+
+				// 실제 기본 공격이 조회하는 무기 개조 캐시를 설정한다.
+				FWeaponModTestContext::SetCachedMods(*Growth, Mods);
+
+				UProjectileSubsystem* Subsystem = World->GetSubsystem<UProjectileSubsystem>();
+
+				if (!Test.TestNotNull(Label + TEXT(" 투사체 서브시스템"), Subsystem))
+				{
+					return false;
+				}
+
+				// 이전 투사체가 측정 결과에 영향을 주지 않아야 한다.
+				if (!Test.TestEqual(Label + TEXT(" 초기 투사체 수"), Subsystem->GetActiveProjectileCount(), 0))
+				{
+					return false;
+				}
+
+				// 기존 기본 공격 테스트의 발사 설정을 재사용한다.
+				FProjectileSpawnParams Params = MakeParams(Source);
+
+				// 대상과 지정한 거리만큼 떨어진 위치에서 정면 발사한다.
+				Params.Position = TargetLocation - FVector(Distance, 0.0, 0.0);
+
+				Params.Direction = FVector::ForwardVector;
+
+				// 실제 프로젝트의 투사체 피해 GameplayEffect를 사용한다.
+				Params.DamageEffectClass = LoadClass<UGameplayEffect>(nullptr,
+					TEXT("/Game/Game/AbilitySystem/Effects/GE_ProjectileDamage.GE_ProjectileDamage_C"));
+
+				if (!Test.TestNotNull(Label + TEXT(" 피해 GameplayEffect"), Params.DamageEffectClass.Get()))
+				{
+					return false;
+				}
+
+				// 실제 GA_BasicFire의 발사 함수를 호출하고
+				// 생성된 투사체 수가 예상값과 일치하는지 검증한다.
+				if (!VerifyShot(Test, Label, Subsystem, Params, ExpectedShots, FireFunction))
+				{
+					return false;
+				}
+
+				// 투사체가 대상을 통과할 수 있도록 충분한 시간을 진행한다.
+				const float SimulationTime = (Distance + 100.0f) / Params.Speed;
+
+				Subsystem->Tick(SimulationTime);
+
+				// 빗나간 탄환이 예상한 개수만큼 남아 있는지 확인한다.
+				const int32 Remaining = Subsystem->GetActiveProjectileCount();
+
+				bool bPassed = Test.TestEqual(Label + TEXT(" 잔여 투사체 수"), Remaining, ExpectedRemaining);
+
+				float AfterHealth = 0.0f;
+
+				// 동일한 Mass 엔티티의 피격 이후 체력을 조회한다.
+				if (!Test.TestTrue(Label + TEXT(" 피격 이후 체력 조회"),
+					TryGetMassHealth(Mass, Target, TargetLocation, AfterHealth)))
+				{
+					return false;
+				}
+
+				// 실제 감소한 체력으로 누적 피해량을 검증한다.
+				const float ActualDamage = BeforeHealth - AfterHealth;
+
+				bPassed &= Test.TestTrue(Label + TEXT(" 실제 누적 피해량"),
+					FMath::IsNearlyEqual(ActualDamage, ExpectedDamage, 0.01f));
+
+				Test.AddInfo(FString::Printf(
+					TEXT("[BasicFireDamage] Case=%s | Distance=%.0f | Shots=%d | Remaining=%d | Expected=%.2f | Actual=%.2f"),
+					*Label, Distance, ExpectedShots,Remaining, ExpectedDamage, ActualDamage));
+
+				return bPassed;
+			});
 	}
 
 	/**
@@ -3481,6 +3590,43 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireMultiShotTest, "ProjectYakuza.Growth.
 
 bool FBasicFireMultiShotTest::RunTest(const FString& Parameters)
 {
+	{
+		// 실제 기본 공격의 탄환별 피해량 적용을 검증한다.
+		FWeaponMods Mods;
+
+		// 기본탄 1발과 추가 탄환 6발을 부채꼴로 발사한다.
+		Mods.ExtraProjectiles = 6;
+		Mods.SpreadAngle = 54.0f;
+
+		// 추가 탄환은 기본 피해량의 25%를 적용한다.
+		Mods.ExtraDamageMultiplier = 0.25f;
+
+		const auto Fire = &UGA_BasicFire::FireWithWeaponMods;
+
+		bool bIntegrationPassed = true;
+
+		// 근거리에서는 모든 탄환이 적중해야 한다.
+		// 기본탄 20 + 추가 탄환 5 × 6 = 50
+		bIntegrationPassed &= BasicFireTest::VerifyBasicFireDamage(*this, TEXT("ParallelNear"), Mods,
+			100.0f, 7, 0, 50.0f, Fire);
+
+		// 원거리에서는 중앙 기본탄만 적중해야 한다.
+		// 추가 탄환이 빗나가더라도 기본 피해량은 유지한다.
+		bIntegrationPassed &= BasicFireTest::VerifyBasicFireDamage(*this, TEXT("ParallelFar"),
+			Mods, 500.0f, 7, 6, 20.0f, Fire);
+
+		// 공격력 증가와 병렬 총열의 조합을 검증한다.
+		// 기본탄 36 + 추가 탄환 9 × 6 = 90
+		Mods.DamageMultiplier = 1.8f;
+
+		bIntegrationPassed &= BasicFireTest::VerifyBasicFireDamage(*this, TEXT("ParallelDamageCombo"), Mods,
+			100.0f, 7, 0, 90.0f, Fire);
+
+		if (!bIntegrationPassed)
+		{
+			return false;
+		}
+	}
 	FWeaponModTestContext Context;
 
 	ON_SCOPE_EXIT
@@ -3614,6 +3760,49 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireFallbackTest, "ProjectYakuza.Growth.B
 
 bool FBasicFireFallbackTest::RunTest(const FString& Parameters)
 {
+	{
+		// 첫 번째 탄환 계산은 성공하지만
+		// 두 번째 탄환 계산에서 오버플로가 발생하도록 구성한다.
+		FWeaponMods Mods;
+
+		Mods.ExtraProjectiles = 2;
+		Mods.SpreadAngle = 0.0f;
+		Mods.DamageMultiplier = 1.8f;
+
+		// 유한한 최댓값을 사용하여 입력 검증은 통과시키고
+		// 추가 탄환 피해량의 곱셈에서 실패를 유도한다.
+		Mods.ExtraDamageMultiplier = std::numeric_limits<float>::max();
+
+		float ProjectileDamage = 0.0f;
+
+		// 기본탄은 정상적으로 계산되어야 한다.
+		if (!TestTrue(TEXT("첫 번째 기본탄 피해량 계산 성공"),
+			Mods.TryGetProjectileDamage(0, 36.0f, ProjectileDamage)))
+		{
+			return false;
+		}
+
+		if (!TestEqual(TEXT("첫 번째 기본탄 피해량"), ProjectileDamage, 36.0f))
+		{
+			return false;
+		}
+
+		// 추가 탄환은 피해량 오버플로로 계산에 실패해야 한다.
+		if (!TestFalse(TEXT("두 번째 추가 탄환 피해량 계산 실패"),
+			Mods.TryGetProjectileDamage(1, 36.0f, ProjectileDamage)))
+		{
+			return false;
+		}
+
+		// 계산 도중 실패하더라도 개조 탄환은 생성되지 않고
+		// 개조 이전의 기본 공격 1발만 발사되어야 한다.
+		if (!BasicFireTest::VerifyBasicFireDamage(*this, TEXT("LateDamageFailure"), Mods, 100.0f, 1,
+			0, 20.0f, &UGA_BasicFire::FireWithWeaponMods))
+		{
+			return false;
+		}
+	}
+
 	FWeaponModTestContext Context;
 
 	ON_SCOPE_EXIT
@@ -3698,7 +3887,7 @@ bool FBasicFireFallbackTest::RunTest(const FString& Parameters)
 	// 발사 실패 시 잘못된 투사체가 추가되지 않아야 한다.
 	bPassed &= TestEqual(TEXT("발사 실패 시 투사체 수 유지"), Subsystem->GetActiveProjectileCount(), Before);
 
-	AddInfo(FString::Printf(TEXT("[BasicFireFallback] FallbackCases=4 | RejectedCases=2 | Passed=%s"),
+	AddInfo(FString::Printf(TEXT("[BasicFireFallback] FallbackCases=5 | RejectedCases=2 | Passed=%s"),
 		bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;

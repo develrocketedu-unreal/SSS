@@ -287,17 +287,53 @@ bool UGA_BasicFire::FireWithWeaponMods(UProjectileSubsystem* ProjectileSubsystem
 		return ProjectileSubsystem->SpawnProjectile(Params);
 	}
 
+	// 전체 무기 개조 피해 배율이 적용된 공통 피해량을 보관한다.
+	// 이전 탄환의 계산 결과가 다음 탄환에 누적 적용되는 것을 방지한다.
+	const float CommonDamage = ModifiedParams.Damage;
+
+	// 각 발사 방향에 대응하는 최종 피해량을 임시 보관한다.
+	// 일반적인 다중 발사에서는 별도의 힙 할당이 발생하지 않도록
+	// 최대 8개의 피해량을 인라인 저장한다.
+	TArray<float, TInlineAllocator<8>> ProjectileDamages;
+
+	ProjectileDamages.Reserve(FireDirections.Num());
+
+	// 실제 투사체를 생성하기 전에 모든 탄환의 피해량을 계산한다.
+	// 계산 도중 실패하더라도 개조 탄환이 일부만 발사되거나
+	// 기본 공격이 중복 발사되지 않도록 한다.
+	for (int32 Index = 0; Index < FireDirections.Num(); ++Index)
+	{
+		float ProjectileDamage = 0.0f;
+
+		// 기존 발사 방향 배열의 인덱스에 맞춰
+		// 기본 탄환과 추가 탄환의 최종 피해량을 계산한다.
+		if (!WeaponMods.TryGetProjectileDamage(Index, CommonDamage, ProjectileDamage))
+		{
+			// 아직 실제 투사체가 생성되지 않은 상태이므로
+			// 기존 기본 공격으로 안전하게 복귀할 수 있다.
+			return ProjectileSubsystem->SpawnProjectile(Params);
+		}
+
+		// 모든 계산이 성공한 이후 실제 발사 단계에서 사용한다.
+		ProjectileDamages.Add(ProjectileDamage);
+	}
+
 	// 하나 이상의 투사체가 정상적으로 생성되었는지 기록한다.
 	bool bFiredAny = false;
 
-	// 동일한 발사 수치를 재사용하고
-	// 각 투사체의 발사 방향만 교체한다.
-	for (const FVector& Direction : FireDirections)
+	// 모든 방향 및 피해량 계산이 완료된 이후에만
+	// 실제 투사체 생성을 시작한다.
+	for (int32 Index = 0; Index < FireDirections.Num(); ++Index)
 	{
-		ModifiedParams.Direction = Direction;
+		// 기존 공통 발사 설정을 재사용하고
+		// 개별 탄환의 발사 방향과 피해량만 변경한다.
+		ModifiedParams.Direction = FireDirections[Index];
+		ModifiedParams.Damage = ProjectileDamages[Index];
 
 		// 일부 투사체 생성에 실패하더라도
 		// 나머지 투사체의 발사는 계속 시도한다.
+		// 실제 생성 단계에서는 중복 발사를 방지하기 위해
+		// 기본 공격으로 다시 복귀하지 않는다.
 		if (ProjectileSubsystem->SpawnProjectile(ModifiedParams))
 		{
 			bFiredAny = true;
