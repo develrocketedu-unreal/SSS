@@ -1,0 +1,108 @@
+﻿#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataTable.h"
+#include "ScalableFloat.h"
+#include "WeaponModTypes.generated.h"
+
+/**
+ * 플레이어가 보유한 무기 개조 증강의 최종 계산 결과.
+ *
+ * 증강 획득, 강화, 제거 및 진화 시 다시 계산한다.
+ * 기본 공격 발사 시에는 계산된 결과를 재사용한다.
+ *
+ * 모든 기본값은 기존 무기의 성능을 변경하지 않도록 구성한다.
+ */
+USTRUCT(BlueprintType)
+struct PROJECTYAKUZA_API FWeaponMods
+{
+	GENERATED_BODY()
+
+	// 기본 투사체에 추가로 발사할 탄환 수.
+	// 기본 공격의 탄환 수는 포함하지 않는다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Fire")
+	int32 ExtraProjectiles = 0;
+
+	// 전체 투사체가 분포할 좌우 확산각(도).
+	// 60도인 경우 기본 조준 방향을 기준으로 -30도~+30도에 분포한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Fire")
+	float SpreadAngle = 0.0f;
+
+	// 기본 투사체 피해량에 적용할 배율.
+	// 다중 발사에 따른 개별 탄환 피해 보정은 별도로 계산한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	float DamageMultiplier = 1.0f;
+
+	// 기본 투사체 이동 속도에 적용할 배율.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	float SpeedMultiplier = 1.0f;
+
+	// 기본 투사체의 최대 이동 거리에 적용할 배율.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	float RangeMultiplier = 1.0f;
+
+	// 기본 투사체 충돌 반경에 적용할 배율.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	float RadiusMultiplier = 1.0f;
+
+	// 최초 명중 이후 추가로 관통할 수 있는 적의 수.
+	// 0이면 기존과 동일하게 최초 충돌 시 관통하지 않는다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
+	int32 PierceCount = 0;
+};
+
+/**
+ * DT_WeaponMod의 개별 무기 개조 증강 설정.
+ *
+ * RowName은 DT_Augment의 증강 ID와 동일하게 관리한다.
+ * 각 수치는 고정값 또는 CurveTable 기반 강화 단계별 값을 지원한다.
+ *
+ * 증강 등급, 등장 확률, 최대 강화 단계 등 공통 정보는
+ * 기존 FAugmentRow에서 관리한다.
+ */
+USTRUCT(BlueprintType)
+struct PROJECTYAKUZA_API FWeaponModRow : public FTableRowBase
+{
+	GENERATED_BODY()
+
+	// 기본 투사체에 추가할 탄환 수.
+	// 강화 단계별 계산 결과는 0 이상의 정수여야 한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire")
+	FScalableFloat ExtraProjectiles = FScalableFloat(0.0f);
+
+	// 전체 투사체의 좌우 확산각(도).
+	// 기본 조준 방향을 중심으로 균등하게 분포한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Fire")
+	FScalableFloat SpreadAngle = FScalableFloat(0.0f);
+
+	// 기본 투사체 피해량에 적용할 배율.
+	// 예를 들어 1.7은 기본 피해량의 170%를 의미한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat DamageMultiplier = FScalableFloat(1.0f);
+
+	// 기본 투사체 이동 속도에 적용할 배율.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat SpeedMultiplier = FScalableFloat(1.0f);
+
+	// 기본 투사체 최대 이동 거리에 적용할 배율.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat RangeMultiplier = FScalableFloat(1.0f);
+
+	// 기본 투사체 충돌 반경에 적용할 배율.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat RadiusMultiplier = FScalableFloat(1.0f);
+
+	// 최초 명중 이후 추가로 관통할 수 있는 적의 수.
+	// 강화 단계별 계산 결과는 0 이상의 정수여야 한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Projectile")
+	FScalableFloat PierceCount = FScalableFloat(0.0f);
+
+#if WITH_EDITOR
+	/**
+	 * 무기 개조 데이터의 기본값과 CurveTable 참조를 검증한다.
+	 * 최초 강화 단계에서 계산된 수치의 유효성을 함께 확인한다.
+	 */
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
+
+};
