@@ -329,7 +329,14 @@ void UAugmentSelectionWidget::CloseSelection()
     if (APlayerController* PC = Controller.Get())
     {
         PC->SetShowMouseCursor(bCursorWasVisible);
-        PC->SetInputMode(FInputModeGameOnly());
+        
+        // 증강 선택 종료 후 첫 마우스 입력이
+        // 뷰포트 캡처에 소비되지 않도록 설정한다.
+        FInputModeGameOnly InputMode;
+        InputMode.SetConsumeCaptureMouseDown(false);
+
+        PC->SetInputMode(InputMode);
+        
         if (PreviousFocus.IsValid() && FSlateApplication::IsInitialized())
         {
             FSlateApplication::Get().SetKeyboardFocus(PreviousFocus.Pin());
