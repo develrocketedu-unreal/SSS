@@ -7,10 +7,12 @@
 #include "Growth/AugmentTypes.h"
 #include "Growth/UI/AugmentCardData.h"
 #include "ActiveGameplayEffectHandle.h"
+#include "GameplayAbilitySpecHandle.h"
 #include "GrowthComponent.generated.h"
 
 class UDataTable;
 class UCurveTable;
+class UAbilitySystemComponent;
 
 // 경험치 획득 후 현재 경험치와 다음 레벨 요구 경험치를 전달한다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnXPChanged, int32, CurrentXP, int32, RequiredXP);
@@ -179,6 +181,18 @@ private:
 	// 증강 카드 표시 데이터와 조회 과정의 상태 보존 검증.
 	friend class FAugmentCardDataTest;
 
+	// 조건부 패시브 GameplayAbility 최초 지급 검증
+	friend class FAugmentPassiveAbilityGrantTest;
+
+	// 조건부 패시브 GameplayAbility 중복 지급 방지 및 강화 검증
+	friend class FAugmentPassiveAbilityUpgradeTest;
+
+	// 외부 시스템이 지급한 GameplayAbility 중복 지급 차단 검증
+	friend class FAugmentExternalAbilityTest;
+
+	// 외부에서 제거된 GameplayAbility의 오래된 핸들 복구 검증
+	friend class FAugmentStaleAbilityHandleTest;
+
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -209,6 +223,12 @@ private:
 	// 동일 증강 재획득 시 기존 효과의 수치를 갱신하는 데 사용
 	UPROPERTY(Transient)
 	TMap<FName, FActiveGameplayEffectHandle> ActiveEffects;
+
+	// 조건부 패시브 증강으로 지급한 GameplayAbility의 핸들.
+	// Key는 DT_Augment의 RowName.
+	// 동일 증강 재획득 시 기존 Ability의 강화 단계를 갱신한다.
+	UPROPERTY(Transient)
+	TMap<FName, FGameplayAbilitySpecHandle> PassiveAbilities;
 
 	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
 	bool bSelectingAugment = false;
@@ -283,6 +303,20 @@ private:
 	* @return 효과 적용 또는 갱신 성공 여부
 	*/
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
+
+	/**
+	 * 조건부 패시브 증강의 GameplayAbility를 지급하거나 강화한다.
+	 *
+	 * 최초 획득 시 Ability를 지급하고 지급 핸들을 저장한다.
+	 * 중복 획득 시 기존 Ability의 Level만 갱신한다.
+	 *
+	 * @param AugmentId 증강 데이터테이블의 RowName
+	 * @param Row 적용할 증강 데이터
+	 * @param NewRank 적용할 강화 단계
+	 * @param ASC 플레이어가 소유한 AbilitySystemComponent
+	 * @return Ability 지급 또는 강화 성공 여부
+	 */
+	bool ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Row,int32 NewRank,UAbilitySystemComponent* ASC);
 
 	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
 	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.
