@@ -6,7 +6,6 @@
 #include "ProjectYakuzaProfileSubsystem.generated.h"
 
 class FLobbyShopService;
-class ULobbyProfileTestShop;
 class UProjectYakuzaSaveGame;
 
 UENUM(BlueprintType)
@@ -41,13 +40,9 @@ public:
 private:
 	friend class FProjectYakuzaProfileLoadTest;
 	friend class FLobbyShopService;
-	friend class ULobbyProfileTestShop;
 
 	void LoadProfileFromSlot(const FString& SlotName, int32 UserIndex);
 	bool SavePermanentUpgradeProgress(FGameplayTag UpgradeTag, int32 NewLevel, int64 NewBalance);
-#if PLATFORM_WINDOWS && !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	bool ResetProfileForTesting();
-#endif
 
 	UPROPERTY(Transient)
 	TObjectPtr<UProjectYakuzaSaveGame> Profile;

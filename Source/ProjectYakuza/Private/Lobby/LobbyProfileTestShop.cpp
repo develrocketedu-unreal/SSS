@@ -6,8 +6,6 @@
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 #include "Blueprint/WidgetBlueprintLibrary.h"
-#include "Blueprint/WidgetTree.h"
-#include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -147,14 +145,6 @@ void ULobbyProfileTestShop::NativeConstruct()
 			}
 		}
 	}
-#if PLATFORM_WINDOWS
-	UButton* const ResetButton = WidgetTree->ConstructWidget<UButton>();
-	UTextBlock* const ResetLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	ResetLabel->SetText(NSLOCTEXT("LobbyTestShop", "ResetProfileButton", "세이브 초기화"));
-	ResetButton->SetContent(ResetLabel);
-	ResetButton->OnClicked.AddUniqueDynamic(this, &ULobbyProfileTestShop::HandleResetProfile);
-	UpgradeList->AddChildToVerticalBox(ResetButton);
-#endif
 	RefreshShop();
 
 	UWorld* const World = GetWorld();
@@ -198,24 +188,19 @@ void ULobbyProfileTestShop::RefreshShop()
 	const UProjectYakuzaProfileSubsystem* const Profile = GetProfile();
 	int64 Balance = 0;
 	const bool bHasProfile = Profile && Profile->TryGetCurrencyBalance(Balance);
-	if (bHasProfile)
-	{
-		DisplayBalance(Balance);
-	}
-	else
+	UpgradeList->SetIsEnabled(bHasProfile);
+	if (!bHasProfile)
 	{
 		DisplayUnavailableProfile();
+		return;
 	}
 
+	DisplayBalance(Balance);
 	for (UWidget* const Child : UpgradeList->GetAllChildren())
 	{
 		if (ULobbyProfileTestShopRow* const Row = Cast<ULobbyProfileTestShopRow>(Child))
 		{
-			Row->SetIsEnabled(bHasProfile);
-			if (bHasProfile)
-			{
-				Row->Refresh(*Profile);
-			}
+			Row->Refresh(*Profile);
 		}
 	}
 }
@@ -230,18 +215,3 @@ void ULobbyProfileTestShop::BuyUpgrade(FGameplayTag UpgradeTag)
 	RefreshShop();
 }
 #endif
-
-void ULobbyProfileTestShop::HandleResetProfile()
-{
-#if PLATFORM_WINDOWS && !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
-	UProjectYakuzaProfileSubsystem* const Profile = GetProfile();
-	if (!Profile || !Profile->ResetProfileForTesting())
-	{
-		StatusText->SetText(NSLOCTEXT("LobbyTestShop", "ResetProfileFailed", "세이브를 초기화하지 못했습니다"));
-		return;
-	}
-
-	StatusText->SetText(NSLOCTEXT("LobbyTestShop", "ResetProfileSucceeded", "세이브가 초기화되었습니다"));
-	RefreshShop();
-#endif
-}

@@ -81,9 +81,6 @@ protected:
 	void ResetStatus();
 
 private:
-	UFUNCTION()
-	void HandleResetProfile();
-
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	static void ShowInLobby(TWeakObjectPtr<UWorld> LobbyWorld);
 
