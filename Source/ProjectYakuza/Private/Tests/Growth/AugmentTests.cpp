@@ -3084,9 +3084,97 @@ namespace BasicFireTest
 	}
 
 	/**
-	 * 하나의 강화 단계에 대해 지정된 모든 발사 거리를 검증한다.
+	 * 병렬 총열 A/B 비교 실험의 공통 측정 거리.
+	 * 기존 측정 조건을 유지하여 피해 계산 방식에 따른
+	 * 전투 효율 차이만 비교할 수 있도록 한다.
+	 *
+	 * 단위는 Unreal Engine 기본 거리 단위인 cm이다.
 	 */
-	static bool VerifyParallelBarrelsRank(FAutomationTestBase& Test,int32 Rank)
+	static constexpr float ParallelBarrelsDistances[] = {100.0f, 200.0f, 300.0f, 500.0f, 1000.0f, 1500.0f};
+
+	/**
+	 * 기존 병렬 총열 A안의 거리별 실제 적중 수.
+	 *
+	 * 행은 강화 단계 I, II, III에 대응한다.
+	 * 열은 ParallelBarrelsDistances의 측정 순서에 대응한다.
+	 *
+	 * 피해량 계산 방식 변경으로 발사 수와 확산각,
+	 * 실제 충돌 결과가 달라지는 문제를 검출한다.
+	 */
+	static constexpr int32 ParallelBarrelsExpectedHits[][6] =
+	{
+		// 100, 200, 300, 500, 1000, 1500cm
+		{3, 3, 1, 1, 1, 1}, // I
+		{5, 3, 1, 1, 1, 1}, // II
+		{7, 3, 3, 1, 1, 1} // III
+	};
+
+	// 측정 거리와 기대 적중 수의 열 개수가 일치해야 한다.
+	static_assert(UE_ARRAY_COUNT(ParallelBarrelsDistances) == UE_ARRAY_COUNT(ParallelBarrelsExpectedHits[0]),
+	              "Parallel barrels measurement count mismatch.");
+
+	/**
+	 * 병렬 총열 B안의 피해 배율 비교 실험 설정.
+	 *
+	 * 동일한 발사 및 충돌 환경에서 추가 탄환의
+	 * 강화 단계별 피해 배율만 변경하여 비교한다.
+	 */
+	struct FParallelBarrelsVariant
+	{
+		// 실행 로그에서 실험 방식을 구분하기 위한 이름.
+		const TCHAR* Name;
+
+		// 병렬 총열 I, II, III의 추가 탄환 피해 배율.
+		float ExtraDamageMultipliers[3];
+
+		// 기본 공격력 20을 기준으로 한 추가 탄환 1발의 기대 피해량.
+		// 배율 설정과 별개로 기대값을 정의하여 잘못된 설정을 검출한다.
+		float ExpectedExtraDamage[3];
+	};
+
+	/**
+	 * B-1 고정형.
+	 * 모든 강화 단계에서 추가 탄환의 피해 배율을 25%로 유지한다.
+	 */
+	static constexpr FParallelBarrelsVariant ParallelBarrelsB1 =
+	{
+		TEXT("ParallelB1"),
+
+		// 추가 탄환 피해 배율.
+		{ 0.25f, 0.25f, 0.25f },
+
+		// 기본 공격력 20 기준 추가 탄환 기대 피해량.
+		{ 5.0f, 5.0f, 5.0f }
+	};
+
+	/**
+	 * B-2 성장형.
+	 * 강화 단계가 상승할수록 추가 탄환의 피해 배율도 증가한다.
+	 */
+	static constexpr FParallelBarrelsVariant ParallelBarrelsB2 =
+	{
+		TEXT("ParallelB2"),
+
+		// 추가 탄환 피해 배율.
+		{ 0.20f, 0.25f, 0.30f },
+
+		// 기본 공격력 20 기준 추가 탄환 기대 피해량.
+		{ 4.0f, 5.0f, 6.0f }
+	};
+
+	// 기존 거리별 적중 결과와 실험 설정의 강화 단계 수가
+	// 서로 다르면 컴파일 단계에서 문제를 검출한다.
+	static_assert(
+		UE_ARRAY_COUNT(ParallelBarrelsExpectedHits) ==
+		UE_ARRAY_COUNT(ParallelBarrelsB1.ExtraDamageMultipliers),
+		"Parallel barrels multiplier rank count mismatch.");
+
+	static_assert(
+		UE_ARRAY_COUNT(ParallelBarrelsExpectedHits) ==
+		UE_ARRAY_COUNT(ParallelBarrelsB1.ExpectedExtraDamage),
+		"Parallel barrels expected damage rank count mismatch.");
+
+	static bool VerifyParallelBarrelsRank(FAutomationTestBase& Test, int32 Rank)
 	{
 		// 실제 데이터테이블에서 해당 강화 단계의 수치를 조회한다.
 		FWeaponMods Mods;
@@ -3096,15 +3184,108 @@ namespace BasicFireTest
 			return false;
 		}
 
-		// 근거리부터 기존 기본 공격의 탐색 한계까지 측정한다.
-		constexpr float Distances[] = {100.0f,200.0f,300.0f,500.0f,1000.0f,1500.0f};
+		bool bPassed = true;
+
+		for (const float Distance : ParallelBarrelsDistances)
+		{
+			// 한 거리에서 실패하더라도 나머지 측정을 계속한다.
+			bPassed &= VerifyParallelBarrelsDistance(Test, Rank, Distance, Mods);
+		}
+
+		return bPassed;
+	}
+
+	/**
+	 * 병렬 총열 B-1 및 B-2의 거리별 전투 효율을 검증한다.
+	 *
+	 * 기존 데이터테이블의 발사 수와 확산각을 유지하고
+	 * 전달받은 실험 설정에 따라 추가 탄환 피해 배율을 적용한다.
+	 *
+	 * 동일한 실제 기본 공격 발사 경로를 사용하여
+	 * 실험 조건에 따른 피해량 변화를 비교한다.
+	 */
+	template <typename TFireFunction>
+	static bool VerifyParallelBarrelsVariantB(FAutomationTestBase& Test, int32 Rank,
+		const FParallelBarrelsVariant& Variant, TFireFunction FireFunction)
+	{
+		// 측정 결과 배열에 접근하기 전에 강화 단계를 검증한다.
+		if (!Test.TestTrue(TEXT("병렬 총열 B안 강화 단계 유효성"),
+			Rank >= 1 && Rank <= static_cast<int32>(UE_ARRAY_COUNT(ParallelBarrelsExpectedHits))))
+		{
+			return false;
+		}
+
+		FWeaponMods Mods;
+
+		// 기존 실제 데이터테이블의 강화 단계별 수치를 재사용한다.
+		if (!TryGetParallelBarrelsMods(Test, Rank, Mods))
+		{
+			return false;
+		}
+
+		// 강화 단계는 1부터 시작하고 배열 인덱스는 0부터 시작한다.
+		// 함수 진입 시 강화 단계의 유효성을 검증한 이후 사용한다.
+		const int32 RankIndex = Rank - 1;
+
+		// 기본 탄환은 모든 강화 단계에서 기존 공격력을 유지한다.
+		constexpr float BaseMultiplier = 1.0f;
+
+		// 실험 설정에서 현재 강화 단계의 추가 탄환 피해 배율을 조회한다.
+		const float ExtraMultiplier = Variant.ExtraDamageMultipliers[RankIndex];
+
+		// 실제 피해량 계산과 독립적으로 정의한 기대값을 조회한다.
+		const float ExpectedExtraDamage = Variant.ExpectedExtraDamage[RankIndex];
+
+		// 테스트용 복사본에만 피해 배율을 적용한다.
+		// 원본 데이터테이블의 값은 변경하지 않는다.
+		Mods.DamageMultiplier = BaseMultiplier;
+		Mods.ExtraDamageMultiplier = ExtraMultiplier;
+
+		// 기존 발사 수가 유지되는지 독립적으로 검증한다.
+		const int32 ExpectedShots = Rank * 2 + 1;
+
+		if (!Test.TestEqual(TEXT("병렬 총열 B안 강화 단계별 발사 수"), Mods.ExtraProjectiles + 1, ExpectedShots))
+		{
+			return false;
+		}
+
+		// 기존 기본 공격 테스트에서 사용하는 기본 피해량.
+		constexpr float BaseDamage = 20.0f;
+
+		// 설정된 추가 탄환 피해 배율과 기대 피해량의 일관성을 검증한다.
+		// 실험 데이터를 잘못 입력한 경우 실제 발사 전에 검출한다.
+		if (!Test.TestTrue(FString::Printf(TEXT("%s Rank%d 추가 탄환 피해 배율 검증"), Variant.Name, Rank),
+			FMath::IsNearlyEqual(BaseDamage * ExtraMultiplier, ExpectedExtraDamage, 0.01f)))
+		{
+			return false;
+		}
 
 		bool bPassed = true;
 
-		for (const float Distance : Distances)
+		// 기존 A안과 동일한 6개 거리에서 측정한다.
+		for (int32 Index = 0; Index < static_cast<int32>(UE_ARRAY_COUNT(ParallelBarrelsDistances)); ++Index)
 		{
-			// 한 거리에서 실패하더라도 나머지 측정을 계속한다.
-			bPassed &= VerifyParallelBarrelsDistance(Test,Rank,Distance,Mods);
+			const float Distance = ParallelBarrelsDistances[Index];
+
+			// 동일한 강화 단계와 거리에서 측정한 기존 적중 수를 사용한다.
+			const int32 ExpectedHits = ParallelBarrelsExpectedHits[RankIndex][Index];
+
+			// 적중하지 않고 남아 있어야 하는 투사체 수.
+			const int32 ExpectedRemaining = ExpectedShots - ExpectedHits;
+
+			// 중앙 기본 탄환 1발을 제외한 추가 탄환의 적중 수.
+			const int32 ExtraHits = ExpectedHits - 1;
+
+			// 중앙 기본 탄환과 추가 탄환의 기대 피해량을 합산한다.
+			// 실제 개별 탄환 피해량 계산 함수는 사용하지 않는다.
+			const float ExpectedDamage = BaseDamage + ExtraHits * ExpectedExtraDamage;
+
+			// B-1과 B-2의 측정 결과를 로그에서 구분한다.
+			const FString Label = FString::Printf(TEXT("%s_Rank%d_Distance%.0f"), Variant.Name, Rank, Distance);
+
+			// 기존 실제 기본 공격 검증 헬퍼를 재사용한다.
+			bPassed &= VerifyBasicFireDamage(Test, Label, Mods, Distance, ExpectedShots, ExpectedRemaining,
+				ExpectedDamage, FireFunction);
 		}
 
 		return bPassed;
@@ -3621,6 +3802,20 @@ bool FBasicFireMultiShotTest::RunTest(const FString& Parameters)
 
 		bIntegrationPassed &= BasicFireTest::VerifyBasicFireDamage(*this, TEXT("ParallelDamageCombo"), Mods,
 			100.0f, 7, 0, 90.0f, Fire);
+
+		// 병렬 총열 B-1 고정형과 B-2 성장형의 전투 효율을 비교한다.
+		// 각 실험은 3개 강화 단계와 6개 측정 거리를 사용한다.
+		// B-1 18개와 B-2 18개를 합산하여 총 36개 조건을 검증한다.
+		for (int32 Rank = 1; Rank <= 3; ++Rank)
+		{
+			// B-1: 모든 강화 단계에서 추가 탄환 피해 배율 25% 유지.
+			bIntegrationPassed &= BasicFireTest::VerifyParallelBarrelsVariantB(*this, Rank,
+				BasicFireTest::ParallelBarrelsB1, Fire);
+
+			// B-2: 강화 단계별 추가 탄환 피해 배율 20%, 25%, 30% 적용.
+			bIntegrationPassed &= BasicFireTest::VerifyParallelBarrelsVariantB(*this, Rank,
+				BasicFireTest::ParallelBarrelsB2, Fire);
+		}
 
 		if (!bIntegrationPassed)
 		{
