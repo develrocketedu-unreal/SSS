@@ -21,6 +21,18 @@
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
 #include "GrowthTestHelpers.h"
+
+// 실제 투사체 충돌 및 피해 적용 검증
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "Character/EnemyCharacter.h"
+
+// Mass 일반 적 생성 및 체력 조회
+#include "Combat/Enemy/EnemySpawner.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
+#include "Combat/Wave/StageWaveData.h"
+#include "Engine/SkeletalMesh.h"
+#include "NavMesh/RecastNavMesh.h"
+
 #endif
 
 // 증강 자동화 테스트에서만 사용하는 임시 데이터 생성 함수.
@@ -2386,6 +2398,608 @@ namespace BasicFireTest
 
 		return bPassed;
 	}
+
+	/**
+	 * 동일한 위치와 방향으로 투사체를 생성한 뒤,
+	 * 한 번의 Tick에서 모든 투사체의 충돌을 처리한다.
+	 *
+	 * 확산각과 타기팅의 영향을 제외하고
+	 * 동일 대상에 대한 다중 피해 적용 여부를 검증한다.
+	 */
+	static bool FireAtTarget(FAutomationTestBase& Test,UWorld* World,AEnemyCharacter* Source,const FVector& TargetLocation,
+		int32 ProjectileCount,float DamagePerProjectile)
+	{
+		// 실제 프로젝트의 투사체 처리 시스템을 사용한다.
+		UProjectileSubsystem* Subsystem = World->GetSubsystem<UProjectileSubsystem>();
+
+		if (!Test.TestNotNull(TEXT("투사체 서브시스템 조회"), Subsystem))
+		{
+			return false;
+		}
+
+		// 다른 투사체가 테스트 결과에 영향을 주지 않도록 확인한다.
+		if (!Test.TestEqual(TEXT("초기 투사체 수"),Subsystem->GetActiveProjectileCount(),0))
+		{
+			return false;
+		}
+
+		// 기존 기본 공격 테스트의 투사체 생성 설정을 재사용한다.
+		FProjectileSpawnParams Params = MakeParams(Source);
+
+		// 대상의 100cm 앞에서 동일한 방향으로 발사한다.
+		Params.Position = TargetLocation - FVector(100.0, 0.0, 0.0);
+		Params.Direction = FVector::ForwardVector;
+		Params.Damage = DamagePerProjectile;
+
+		// 기존 생성 테스트의 빈 GE를 실제 피해 GE로 교체한다.
+		Params.DamageEffectClass = LoadClass<UGameplayEffect>
+			(nullptr,TEXT("/Game/Game/AbilitySystem/Effects/GE_ProjectileDamage.GE_ProjectileDamage_C"));
+
+		if (!Test.TestNotNull(TEXT("실제 투사체 피해 GameplayEffect 로드"),Params.DamageEffectClass.Get()))
+		{
+			return false;
+		}
+
+		// 모든 투사체를 동일한 프레임에 생성한다.
+		for (int32 Index = 0; Index < ProjectileCount; ++Index)
+		{
+			if (!Test.TestTrue(FString::Printf(TEXT("투사체 %d 생성"), Index + 1),Subsystem->SpawnProjectile(Params)))
+			{
+				return false;
+			}
+		}
+
+		// 충돌 처리 전 요청한 수량만큼 생성되었는지 확인한다.
+		if (!Test.TestEqual(TEXT("충돌 전 투사체 수"),Subsystem->GetActiveProjectileCount(),ProjectileCount))
+		{
+			return false;
+		}
+
+		// 탄속 1800cm/s 기준 0.1초 동안 180cm 이동한다.
+		// 100cm 앞의 대상과 충돌하도록 한 번만 처리한다.
+		Subsystem->Tick(0.1f);
+
+		// 충돌 후 모든 투사체가 소멸했는지 확인한다.
+		return Test.TestEqual(TEXT("충돌 이후 남은 투사체 수"),Subsystem->GetActiveProjectileCount(),0);
+	}
+
+	/**
+	 * GAS 기반 적의 실제 Health Attribute를 조회하여
+	 * 동일 대상에 대한 투사체 피해 누적을 검증한다.
+	 */
+	static bool VerifyGASDamage(FAutomationTestBase& Test,int32 ProjectileCount,float DamagePerProjectile)
+	{
+		// 기존 성장 시스템 테스트 월드를 재사용한다.
+		UWorld* World = GrowthTest::CreateTestWorld();
+
+		if (!Test.TestNotNull(TEXT("GAS 테스트 월드 생성"), World))
+		{
+			return false;
+		}
+
+		// 중간에 검증이 실패하더라도 테스트 월드를 정리한다.
+		ON_SCOPE_EXIT
+		{
+			GrowthTest::DestroyTestWorld(World);
+		};
+
+		const FVector SourceLocation(-500.0, 0.0, 100.0);
+		const FVector TargetLocation(500.0, 0.0, 100.0);
+
+		// 발사자는 IAbilitySystemInterface와 ASC가 필요하므로
+		// 기존 GAS 캐릭터 생성 헬퍼를 재사용한다.
+		AEnemyCharacter* Source = GrowthTest::SpawnEnemy(World, SourceLocation);
+
+		AEnemyCharacter* Target = GrowthTest::SpawnEnemy(World, TargetLocation);
+
+		if (!Test.TestNotNull(TEXT("GAS 발사자 생성"), Source) || !Test.TestNotNull(TEXT("GAS 피격 대상 생성"), Target))
+		{
+			return false;
+		}
+
+		UAbilitySystemComponent* SourceASC = Source->GetAbilitySystemComponent();
+
+		UAbilitySystemComponent* TargetASC = Target->GetAbilitySystemComponent();
+
+		if (!Test.TestNotNull(TEXT("발사자 ASC 조회"), SourceASC) || !Test.TestNotNull(TEXT("피격 대상 ASC 조회"), TargetASC))
+		{
+			return false;
+		}
+
+		// 대상의 초기 체력을 100으로 통일한다.
+		constexpr float InitialHealth = 100.0f;
+
+		TargetASC->SetNumericAttributeBase(UBaseAttributeSet::GetMaxHealthAttribute(),InitialHealth);
+
+		TargetASC->SetNumericAttributeBase(UBaseAttributeSet::GetHealthAttribute(),InitialHealth);
+
+		const float BeforeHealth = TargetASC->GetNumericAttribute(UBaseAttributeSet::GetHealthAttribute());
+
+		if (!Test.TestTrue(TEXT("GAS 대상 초기 체력 확인"),
+			FMath::IsNearlyEqual(BeforeHealth, InitialHealth, 0.01f)))
+		{
+			return false;
+		}
+
+		// 실제 투사체 생성 및 충돌 처리를 실행한다.
+		if (!FireAtTarget(Test,World,Source,TargetLocation,ProjectileCount,DamagePerProjectile))
+		{
+			return false;
+		}
+
+		// 실제 GameplayEffect 적용 이후의 체력을 조회한다.
+		const float AfterHealth = TargetASC->GetNumericAttribute(UBaseAttributeSet::GetHealthAttribute());
+
+		const float ExpectedDamage = ProjectileCount * DamagePerProjectile;
+
+		const float ExpectedHealth = BeforeHealth - ExpectedDamage;
+
+		const float ActualDamage = BeforeHealth - AfterHealth;
+
+		// 부동소수점 연산 오차를 고려하여 비교한다.
+		const bool bPassed = Test.TestTrue(TEXT("GAS 동일 대상 누적 피해량 확인"),
+			FMath::IsNearlyEqual(AfterHealth, ExpectedHealth, 0.01f));
+
+		Test.AddInfo(FString::Printf(TEXT("[GASDamage] Shots=%d | Before=%.2f | After=%.2f | ExpectedDamage=%.2f | ActualDamage=%.2f"),
+			ProjectileCount,BeforeHealth,AfterHealth,ExpectedDamage,ActualDamage));
+
+		return bPassed;
+	}
+
+	/**
+	 * Mass 적의 실제 시뮬레이션 데이터를 조회한다.
+	 *
+	 * 표시용 메시나 Actor의 상태를 사용하지 않고
+	 * 대상 엔티티의 Health 값을 직접 확인한다.
+	 */
+	static bool TryGetMassHealth(UMassEnemySubsystem* Mass,const FEnemyTarget& Target,const FVector& TargetLocation,float& OutHealth)
+	{
+		// 유효하지 않은 서브시스템 또는 엔티티 접근을 방지한다.
+		if (!IsValid(Mass) || !Target.Entity.IsSet())
+		{
+			return false;
+		}
+
+		bool bFound = false;
+		float FoundHealth = 0.0f;
+
+		// 대상 위치 주변의 Mass 엔티티를 조회한다.
+		Mass->Visit(TargetLocation,TargetLocation,100.0f,
+			[&](FMassEntityHandle Entity,const FEnemySimulationFragment& Enemy)
+			{
+				// 다른 몬스터의 체력을 잘못 읽지 않도록
+				// 생성할 때 반환된 엔티티 핸들을 비교한다.
+				if (Entity != Target.Entity)
+				{
+					return;
+				}
+
+				FoundHealth = Enemy.Health;
+				bFound = true;
+			});
+
+		// 대상 조회에 실패하면 기존 출력값을 유지한다.
+		if (!bFound)
+		{
+			return false;
+		}
+
+		OutHealth = FoundHealth;
+		return true;
+	}
+
+	/**
+	 * Mass 피격 테스트에 필요한 월드와 발사자,
+	 * 피격 대상 및 초기 체력 조건을 공통으로 구성한다.
+	 *
+	 * 실제 검증 내용은 호출자가 전달한 함수에서 실행한다.
+	 */
+	static bool WithMassTarget(FAutomationTestBase& Test,TFunctionRef<bool(UWorld*,AEnemyCharacter*,UMassEnemySubsystem*,
+			const FEnemyTarget&,const FVector&,float)> Verify)
+	{
+		// 기존 성장 시스템의 독립 테스트 월드를 재사용한다.
+		UWorld* World = GrowthTest::CreateTestWorld();
+
+		if (!Test.TestNotNull(TEXT("Mass 테스트 월드 생성"), World))
+		{
+			return false;
+		}
+
+		// 중간 실패 시에도 테스트 월드와 생성된 자원을 정리한다.
+		ON_SCOPE_EXIT
+		{
+			GrowthTest::DestroyTestWorld(World);
+		};
+
+		// 실제 프로젝트의 Mass 적 관리 시스템을 조회한다.
+		UMassEnemySubsystem* Mass = World->GetSubsystem<UMassEnemySubsystem>();
+
+		if (!Test.TestNotNull(TEXT("Mass 적 서브시스템 조회"), Mass))
+		{
+			return false;
+		}
+
+		// 다른 Mass 엔티티의 영향을 받지 않는 환경인지 확인한다.
+		if (!Test.TestEqual(TEXT("초기 Mass 적 수"),Mass->Count(),0))
+		{
+			return false;
+		}
+
+		// GAS 테스트와 동일한 공간 조건을 사용한다.
+		const FVector SourceLocation(-500.0, 0.0, 100.0);
+		const FVector TargetLocation(500.0, 0.0, 100.0);
+
+		// 투사체 발사자의 ASC 및 인터페이스 조건을 만족시킨다.
+		AEnemyCharacter* Source = GrowthTest::SpawnEnemy(World, SourceLocation);
+
+		if (!Test.TestNotNull(TEXT("Mass 테스트 발사자 생성"), Source))
+		{
+			return false;
+		}
+
+		// Mass 적의 표시 자원과 이동 설정을 소유할 스포너를 생성한다.
+		AEnemySpawner* Spawner = World->SpawnActor<AEnemySpawner>();
+
+		if (!Test.TestNotNull(TEXT("Mass 적 스포너 생성"), Spawner))
+		{
+			return false;
+		}
+
+		// GAS 테스트와 동일하게 초기 체력을 100으로 통일한다.
+		constexpr float InitialHealth = 100.0f;
+
+		// 실제 프로젝트에서 사용하는 Mass 적 정의를 재사용한다.
+		FMassEnemyDefinition Definition;
+
+		Definition.MaxHealth = InitialHealth;
+		Definition.Radius = 42.0f;
+		Definition.HalfHeight = 88.0f;
+
+		// 피격 검증과 관계없는 경험치 오브 생성을 비활성화한다.
+		Definition.XP = 0;
+		Definition.OrbClass = nullptr;
+
+		// 실제 Mass 적 생성 조건을 충족하는 기존 메시를 사용한다.
+		Definition.Mesh = LoadObject<USkeletalMesh>(nullptr,
+			TEXT("/Game/Game/Enemies/Megaspikan/MegaspikanLarvae/Meshes/SK_MegaspikanLarvae.SK_MegaspikanLarvae"));
+
+		if (!Test.TestNotNull(TEXT("Mass 적 메시 로드"),Definition.Mesh.Get()))
+		{
+			return false;
+		}
+
+		// 기존 팀원 코드의 데이터 유효성 검사 규칙을 재사용한다.
+		if (!Test.TestTrue(TEXT("Mass 적 정의 유효성 검사"),Definition.IsConfigured()))
+		{
+			return false;
+		}
+
+		// 체력 및 공격력 배율은 기본값인 1배를 사용한다.
+		const FEnemyStatScaling Scaling;
+
+		// 이번 테스트는 이동과 경로 탐색을 실행하지 않는다.
+		// Spawn에서 참조만 저장하는 내비게이션 데이터 자리에는
+		// 기본 객체를 읽기 전용으로 전달한다.
+		const ARecastNavMesh* Nav = GetDefault<ARecastNavMesh>();
+
+		if (!Test.TestNotNull(TEXT("내비게이션 기본 객체 조회"), Nav))
+		{
+			return false;
+		}
+
+		// 실제 Mass 서브시스템에 엔티티를 생성하고
+		// 충돌 검사에 필요한 공간 인덱스까지 등록한다.
+		const FEnemyTarget Target = Mass->Spawn(*Spawner,Definition,Scaling,TargetLocation,*Nav);
+
+		// 실제 생성된 Mass 엔티티 핸들을 확인한다.
+		if (!Test.TestTrue(TEXT("Mass 적 엔티티 생성"),Target.IsSet() && Target.Entity.IsSet()))
+		{
+			return false;
+		}
+
+		if (!Test.TestEqual(TEXT("생성된 Mass 적 수"),Mass->Count(),1))
+		{
+			return false;
+		}
+
+		// 피격 전 Mass 시뮬레이션 데이터에서 체력을 조회한다.
+		float BeforeHealth = 0.0f;
+
+		if (!Test.TestTrue(TEXT("피격 전 Mass 체력 조회"),
+			TryGetMassHealth(Mass,Target,TargetLocation,BeforeHealth)))
+		{
+			return false;
+		}
+
+		if (!Test.TestTrue(TEXT("Mass 대상 초기 체력 확인"),
+			FMath::IsNearlyEqual(BeforeHealth,InitialHealth,0.01f)))
+		{
+			return false;
+		}
+
+				// 공통 테스트 환경 구성이 완료되면
+		// 호출자가 전달한 검증 함수를 실행한다.
+		return Verify(
+			World,
+			Source,
+			Mass,
+			Target,
+			TargetLocation,
+			BeforeHealth);
+	}
+
+	/**
+	 * 기존 Mass 단일 및 다중 피격 검증.
+	 * 공통 테스트 환경을 이용하여 실제 누적 피해량을 확인한다.
+	 */
+	static bool VerifyMassDamage(FAutomationTestBase& Test,int32 ProjectileCount,float DamagePerProjectile)
+	{
+		return WithMassTarget(Test,[&](UWorld* World,AEnemyCharacter* Source,UMassEnemySubsystem* Mass,
+				const FEnemyTarget& Target,const FVector& TargetLocation,float BeforeHealth)
+			{
+				// 기존 투사체 생성 및 실제 충돌 처리 함수를 재사용한다.
+				if (!FireAtTarget(Test,World,Source,TargetLocation,ProjectileCount,DamagePerProjectile))
+				{
+					return false;
+				}
+
+				// 대상은 이번 피해량으로 사망하지 않아야 한다.
+				if (!Test.TestEqual(TEXT("피격 이후 생존한 Mass 적 수"),Mass->Count(),1))
+				{
+					return false;
+				}
+
+				float AfterHealth = 0.0f;
+
+				// 동일한 엔티티의 피격 이후 체력을 조회한다.
+				if (!Test.TestTrue(TEXT("피격 후 Mass 체력 조회"),
+					TryGetMassHealth(Mass,Target,TargetLocation,AfterHealth)))
+				{
+					return false;
+				}
+
+				const float ExpectedDamage = ProjectileCount * DamagePerProjectile;
+
+				const float ExpectedHealth = BeforeHealth - ExpectedDamage;
+
+				const float ActualDamage = BeforeHealth - AfterHealth;
+
+				const bool bPassed = Test.TestTrue(TEXT("Mass 동일 대상 누적 피해량 확인"),
+					FMath::IsNearlyEqual(AfterHealth,ExpectedHealth,0.01f));
+
+				Test.AddInfo(FString::Printf(TEXT("[MassDamage] Shots=%d | Before=%.2f | After=%.2f | ExpectedDamage=%.2f | ActualDamage=%.2f"),
+					ProjectileCount,BeforeHealth,AfterHealth,ExpectedDamage,ActualDamage));
+
+				return bPassed;
+			});
+	}
+
+	/**
+	 * 실제 DT_WeaponMod에서 병렬 총열 데이터를 조회하여
+	 * 지정한 강화 단계의 무기 개조 수치를 계산한다.
+	 */
+	static bool TryGetParallelBarrelsMods(FAutomationTestBase& Test,int32 Rank,FWeaponMods& OutMods)
+	{
+		// 프로젝트에서 사용하는 실제 무기 개조 데이터테이블을 로드한다.
+		UDataTable* WeaponModTable = LoadObject<UDataTable>
+			(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/DT_WeaponMod.DT_WeaponMod"));
+
+		if (!Test.TestNotNull(TEXT("DT_WeaponMod 로드"),WeaponModTable))
+		{
+			return false;
+		}
+
+		// 실제 병렬 총열 행을 조회한다.
+		const FWeaponModRow* Row = WeaponModTable->FindRow<FWeaponModRow>
+			(FName(TEXT("ParallelBarrels")),TEXT("ParallelBarrelsDistanceTest"),false);
+
+		if (!Test.TestNotNull(TEXT("ParallelBarrels 데이터 조회"),Row))
+		{
+			return false;
+		}
+
+		// 기존 강화 단계별 수치 계산 함수를 사용한다.
+		// CT_AugmentValue에 설정된 실제 수치를 반영한다.
+		if (!Test.TestTrue(TEXT("병렬 총열 강화 단계별 수치 계산"),Row->Evaluate(Rank, OutMods)))
+		{
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * 실제 무기 개조 수치와 확산각을 적용하여 투사체를 발사한다.
+	 *
+	 * 고정된 대상을 향해 발사하고,
+	 * 대상 위치를 통과한 시점의 남은 투사체 수를 확인한다.
+	 */
+	static bool FireParallelBarrels(FAutomationTestBase& Test,UWorld* World,AEnemyCharacter* Source,
+		const FVector& TargetLocation,const FWeaponMods& Mods,float Distance,
+		int32& OutShotCount,int32& OutHitCount,float& OutDamagePerProjectile)
+	{
+		UProjectileSubsystem* Subsystem = World->GetSubsystem<UProjectileSubsystem>();
+
+		if (!Test.TestNotNull(TEXT("거리별 테스트 투사체 시스템 조회"),Subsystem))
+		{
+			return false;
+		}
+
+		// 다른 투사체가 측정에 영향을 주지 않도록 확인한다.
+		if (!Test.TestEqual(TEXT("거리별 테스트 초기 투사체 수"),Subsystem->GetActiveProjectileCount(),0))
+		{
+			return false;
+		}
+
+		// 기존 기본 공격 테스트의 투사체 설정을 재사용한다.
+		FProjectileSpawnParams BaseParams = MakeParams(Source);
+
+		// 발사 지점에서 대상 중심까지의 거리를 설정한다.
+		BaseParams.Position = TargetLocation - FVector(Distance, 0.0, 0.0);
+
+		BaseParams.Direction = FVector::ForwardVector;
+
+		// 실제 프로젝트의 피해 GameplayEffect를 사용한다.
+		BaseParams.DamageEffectClass = LoadClass<UGameplayEffect>
+			(nullptr,TEXT("/Game/Game/AbilitySystem/Effects/GE_ProjectileDamage.GE_ProjectileDamage_C"));
+
+		if (!Test.TestNotNull(TEXT("거리별 테스트 피해 GameplayEffect 로드"),BaseParams.DamageEffectClass.Get()))
+		{
+			return false;
+		}
+
+		// 기존 무기 개조 계산 경로를 사용하여
+		// 피해량, 탄속, 충돌 반경 등을 적용한다.
+		FProjectileSpawnParams ModifiedParams;
+
+		if (!Test.TestTrue(TEXT("병렬 총열 투사체 수치 적용"),Mods.TryApplyToProjectile(BaseParams,ModifiedParams)))
+		{
+			return false;
+		}
+
+		// 실제 기본 공격에서 사용하는 다중 발사 방향 계산을 재사용한다.
+		TArray<FVector> Directions;
+
+		if (!Test.TestTrue(TEXT("병렬 총열 발사 방향 계산"),Mods.TryBuildFireDirections(BaseParams.Direction,Directions)))
+		{
+			return false;
+		}
+
+		if (!Test.TestEqual(TEXT("병렬 총열 발사 방향 개수"),Directions.Num(),Mods.ExtraProjectiles + 1))
+		{
+			return false;
+		}
+
+		// 대상의 중심을 충분히 지나도록 이동 시간을 계산한다.
+		// 탄환이 수명 만료로 사라지는 경우를 충돌로 오인하지 않도록 한다.
+		const float SimulationTime = (Distance + 100.0f) / ModifiedParams.Speed;
+
+		if (!Test.TestTrue(TEXT("충돌 측정 시간 동안 투사체 수명 유지"),SimulationTime < ModifiedParams.LifeTime))
+		{
+			return false;
+		}
+
+		// 계산된 각 방향으로 실제 투사체를 생성한다.
+		for (const FVector& Direction : Directions)
+		{
+			ModifiedParams.Direction = Direction;
+
+			if (!Test.TestTrue(TEXT("병렬 총열 투사체 생성"),Subsystem->SpawnProjectile(ModifiedParams)))
+			{
+				return false;
+			}
+		}
+
+		const int32 ShotCount = Subsystem->GetActiveProjectileCount();
+
+		if (!Test.TestEqual(TEXT("병렬 총열 실제 생성 수"),ShotCount,Directions.Num()))
+		{
+			return false;
+		}
+
+		// 실제 투사체 충돌 검사와 Mass 피해 처리를 실행한다.
+		Subsystem->Tick(SimulationTime);
+
+		// 독립 월드에서 충돌로 제거된 투사체 수를 계산한다.
+		const int32 RemainingCount = Subsystem->GetActiveProjectileCount();
+
+		OutShotCount = ShotCount;
+		OutHitCount = ShotCount - RemainingCount;
+		OutDamagePerProjectile = ModifiedParams.Damage;
+
+		return true;
+	}
+
+	/**
+	 * 병렬 총열의 강화 단계와 발사 거리에 따른
+	 * 적중 수, 적중률 및 실제 피해량을 검증한다.
+	 */
+	static bool VerifyParallelBarrelsDistance(FAutomationTestBase& Test,int32 Rank,float Distance,const FWeaponMods& Mods)
+	{
+		// 각 측정마다 독립적인 테스트 월드와 Mass 적을 생성한다.
+		return WithMassTarget(Test,[&](UWorld* World,AEnemyCharacter* Source,UMassEnemySubsystem* Mass,
+				const FEnemyTarget& Target,const FVector& TargetLocation,float BeforeHealth)
+			{
+				int32 ShotCount = 0;
+				int32 HitCount = 0;
+				float DamagePerProjectile = 0.0f;
+
+				// 실제 확산각과 투사체 수치를 적용하여 발사한다.
+				if (!FireParallelBarrels(Test,World,Source,TargetLocation,Mods,Distance,ShotCount,HitCount,DamagePerProjectile))
+				{
+					return false;
+				}
+
+				float AfterHealth = 0.0f;
+
+				// 동일한 Mass 엔티티의 실제 체력을 다시 확인한다.
+				if (!Test.TestTrue(TEXT("거리별 테스트 피격 이후 체력 조회"),
+					TryGetMassHealth(Mass,Target,TargetLocation,AfterHealth)))
+				{
+					return false;
+				}
+
+				// 충돌한 탄환 수를 기준으로 기대 피해량을 계산한다.
+				const float ExpectedDamage = HitCount * DamagePerProjectile;
+
+				const float ActualDamage = BeforeHealth - AfterHealth;
+
+				// 전체 발사 수 대비 적중한 탄환 비율을 계산한다.
+				const float HitRate = static_cast<float>(HitCount) / static_cast<float>(ShotCount) * 100.0f;
+
+				// 기존 기본 공격 테스트의 피해량을 기준으로 비교한다.
+				const float BaseDamage = MakeParams(Source).Damage;
+
+				const float DamageRatio = ActualDamage / BaseDamage * 100.0f;
+
+				bool bPassed = true;
+
+				// 중앙 탄환은 고정된 대상 중심에 적중해야 한다.
+				bPassed &= Test.TestTrue(TEXT("중앙 탄환을 포함한 최소 1발 적중"),
+					HitCount >= 1);
+
+				// 발사 수보다 많은 적중이 발생할 수 없다.
+				bPassed &= Test.TestTrue(TEXT("적중 수 유효성 검사"),
+					HitCount <= ShotCount);
+
+				// 충돌로 제거된 탄환 수와 실제 체력 감소량을 대조한다.
+				bPassed &= Test.TestTrue(TEXT("거리별 충돌 수와 실제 피해량 일치"),
+					FMath::IsNearlyEqual(ActualDamage,ExpectedDamage,0.01f));
+
+				// 이후 밸런스 변경 전후 비교를 위해 측정 결과를 기록한다.
+				Test.AddInfo(FString::Printf(TEXT("[ParallelBarrels] Rank=%d | Distance=%.0f | Shots=%d | Hits=%d | HitRate=%.2f%% | Damage=%.2f | Relative=%.2f%%"),
+					Rank,Distance,ShotCount,HitCount,HitRate,ActualDamage,DamageRatio));
+
+				return bPassed;
+			});
+	}
+
+	/**
+	 * 하나의 강화 단계에 대해 지정된 모든 발사 거리를 검증한다.
+	 */
+	static bool VerifyParallelBarrelsRank(FAutomationTestBase& Test,int32 Rank)
+	{
+		// 실제 데이터테이블에서 해당 강화 단계의 수치를 조회한다.
+		FWeaponMods Mods;
+
+		if (!TryGetParallelBarrelsMods(Test, Rank, Mods))
+		{
+			return false;
+		}
+
+		// 근거리부터 기존 기본 공격의 탐색 한계까지 측정한다.
+		constexpr float Distances[] = {100.0f,200.0f,300.0f,500.0f,1000.0f,1500.0f};
+
+		bool bPassed = true;
+
+		for (const float Distance : Distances)
+		{
+			// 한 거리에서 실패하더라도 나머지 측정을 계속한다.
+			bPassed &= VerifyParallelBarrelsDistance(Test,Rank,Distance,Mods);
+		}
+
+		return bPassed;
+	}
 }
 
 /**
@@ -3088,6 +3702,72 @@ bool FBasicFireFallbackTest::RunTest(const FString& Parameters)
 		bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireGASSingleHitTest,"ProjectYakuza.Growth.BasicFire.GASSingleHit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireGASSingleHitTest::RunTest(const FString& Parameters)
+{
+	// 기본 공격 1발이 실제 GAS 체력을 20 감소시키는지 검증한다.
+	return BasicFireTest::VerifyGASDamage(*this,1,20.0f);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireGASMultiHitTest,"ProjectYakuza.Growth.BasicFire.GASMultiHit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireGASMultiHitTest::RunTest(const FString& Parameters)
+{
+	// 병렬 총열 III의 발당 피해량을 기준으로
+	// 7발이 동일한 프레임에 적중했을 때 피해 누적을 검증한다.
+	return BasicFireTest::VerifyGASDamage(*this,7,6.6f);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireMassSingleHitTest,"ProjectYakuza.Growth.BasicFire.MassSingleHit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireMassSingleHitTest::RunTest(const FString& Parameters)
+{
+	// 기본 공격 1발이 Mass 적의 체력을 20 감소시키는지 검증한다.
+	return BasicFireTest::VerifyMassDamage(*this,1,20.0f);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireMassMultiHitTest,"ProjectYakuza.Growth.BasicFire.MassMultiHit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireMassMultiHitTest::RunTest(const FString& Parameters)
+{
+	// 병렬 총열 III의 발당 피해량을 적용한다.
+	// 동일한 Mass 적에게 7발이 같은 Tick에 적중했을 때
+	// 모든 투사체의 피해가 누적되는지 검증한다.
+	return BasicFireTest::VerifyMassDamage(*this,7,6.6f);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireParallelBarrelsRank1Test,"ProjectYakuza.Growth.BasicFire.ParallelBarrelsRank1",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireParallelBarrelsRank1Test::RunTest(const FString& Parameters)
+{
+	// 병렬 총열 1단계의 거리별 적중률 및 피해량 검증
+	return BasicFireTest::VerifyParallelBarrelsRank(*this,1);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireParallelBarrelsRank2Test,"ProjectYakuza.Growth.BasicFire.ParallelBarrelsRank2",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireParallelBarrelsRank2Test::RunTest(const FString& Parameters)
+{
+	// 병렬 총열 2단계의 거리별 적중률 및 피해량 검증
+	return BasicFireTest::VerifyParallelBarrelsRank(*this,2);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBasicFireParallelBarrelsRank3Test,"ProjectYakuza.Growth.BasicFire.ParallelBarrelsRank3",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBasicFireParallelBarrelsRank3Test::RunTest(const FString& Parameters)
+{
+	// 병렬 총열 3단계의 거리별 적중률 및 피해량 검증
+	return BasicFireTest::VerifyParallelBarrelsRank(*this,3);
 }
 
 #endif // WITH_EDITOR
