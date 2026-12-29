@@ -268,3 +268,92 @@ bool FWeaponModRow::Evaluate(int32 Rank, FWeaponMods& OutMods) const
 
 	return true;
 }
+
+bool FWeaponMods::TryCombine(const FWeaponMods& Other)
+{
+	// 모든 수치의 결합이 성공하기 전까지
+	// 기존 무기 개조 결과를 변경하지 않는다.
+	FWeaponMods Result;
+
+	// 추가 탄환 수 및 관통 횟수의 합산을 공통 처리한다.
+	// int32 범위를 초과하는 연산을 방지하기 위해
+	// int64로 변환한 후 합산한다.
+	const auto CombineCount = [](int32 Current, int32 Incoming, int32& OutValue)
+	{
+		// 음수 입력값은 허용하지 않는다.
+		if (Current < 0 || Incoming < 0)
+		{
+			return false;
+		}
+
+		const int64 Combined = static_cast<int64>(Current) + static_cast<int64>(Incoming);
+
+		// int32로 안전하게 변환 가능한 범위인지 확인한다.
+		if (Combined > static_cast<int64>(MAX_int32))
+		{
+			return false;
+		}
+
+		OutValue = static_cast<int32>(Combined);
+
+		return true;
+	};
+
+	// 추가 탄환 수와 관통 횟수를 각각 합산한다.
+	if (!CombineCount(ExtraProjectiles, Other.ExtraProjectiles, Result.ExtraProjectiles)
+		|| !CombineCount(PierceCount, Other.PierceCount, Result.PierceCount))
+	{
+		return false;
+	}
+
+	// 기존 확산각 검증 규칙을 재사용하여
+	// 각 입력값이 정상적인 범위인지 확인한다.
+	if (!IsValidWeaponValue(SpreadAngle, EWeaponValueRule::SpreadAngle)
+		|| !IsValidWeaponValue(Other.SpreadAngle, EWeaponValueRule::SpreadAngle))
+	{
+		return false;
+	}
+
+	// 여러 증강의 확산각을 합산하되
+	// 전방위 발사 범위인 360도를 초과하지 않도록 제한한다.
+	Result.SpreadAngle = FMath::Min(SpreadAngle + Other.SpreadAngle, 360.0f);
+
+	// 피해량, 탄속, 사거리 및 충돌 반경의 배율 결합을 공통 처리한다.
+	// 기존 무기 개조 수치 검증 규칙을 재사용한다.
+	const auto CombineMultiplier = [](float Current, float Incoming, float& OutValue)
+	{
+		// 두 입력값 모두 0보다 큰 유한한 수여야 한다.
+		if (!IsValidWeaponValue(Current, EWeaponValueRule::PositiveMultiplier)
+			|| !IsValidWeaponValue(Incoming, EWeaponValueRule::PositiveMultiplier))
+		{
+			return false;
+		}
+
+		const float Combined = Current * Incoming;
+
+		// 곱연산 결과가 무한대 또는 0이 되는 경우를 차단한다.
+		if (!IsValidWeaponValue(Combined, EWeaponValueRule::PositiveMultiplier))
+		{
+			return false;
+		}
+
+		OutValue = Combined;
+
+		return true;
+	};
+
+	// 각 무기 개조 증강의 배율을 독립적으로 결합한다.
+	// 하나의 필드라도 결합에 실패하면 전체 결과를 폐기한다.
+	if (!CombineMultiplier(DamageMultiplier, Other.DamageMultiplier, Result.DamageMultiplier)
+		|| !CombineMultiplier(SpeedMultiplier, Other.SpeedMultiplier, Result.SpeedMultiplier)
+		|| !CombineMultiplier(RangeMultiplier, Other.RangeMultiplier, Result.RangeMultiplier)
+		|| !CombineMultiplier(RadiusMultiplier, Other.RadiusMultiplier, Result.RadiusMultiplier))
+	{
+		return false;
+	}
+
+	// 모든 결합 및 검증에 성공한 경우에만 결과를 반영한다.
+	*this = Result;
+
+	return true;
+}

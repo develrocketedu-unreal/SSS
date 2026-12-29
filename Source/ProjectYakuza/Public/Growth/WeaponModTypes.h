@@ -49,6 +49,21 @@ struct PROJECTYAKUZA_API FWeaponMods
 	// 0이면 기존과 동일하게 최초 충돌 시 관통하지 않는다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Projectile")
 	int32 PierceCount = 0;
+
+	/**
+	 * 다른 무기 개조 수치를 현재 결과에 결합한다.
+	 *
+	 * 추가 탄환 수 및 관통 횟수는 합산하고,
+	 * 확산각은 합산 후 최대 360도로 제한한다.
+	 * 피해량, 탄속, 사거리 및 충돌 반경 배율은 곱연산한다.
+	 *
+	 * 입력값 또는 결합 결과가 유효하지 않은 경우
+	 * 기존 무기 개조 수치를 변경하지 않는다.
+	 *
+	 * @param Other 결합할 무기 개조 수치
+	 * @return 모든 수치의 결합 성공 여부
+	 */
+	bool TryCombine(const FWeaponMods& Other);
 };
 
 /**

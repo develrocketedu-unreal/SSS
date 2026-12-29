@@ -33,6 +33,64 @@ namespace WeaponModTest
 
 		return bResultMatches && bErrorCountMatches;
 	}
+
+	/**
+	 * 무기 개조 결과의 모든 필드를 비교한다.
+	 *
+	 * 정수는 정확히 일치해야 하며,
+	 * 실수는 연산 순서에 따른 부동소수점 오차를 허용한다.
+	 * 실패 시 결과 보존 검사에서는 허용 오차를 0으로 지정한다.
+	 */
+	static bool VerifyMods(FAutomationTestBase& Test, const TCHAR* CaseName, const FWeaponMods& Actual, const FWeaponMods& Expected, float Tolerance = 0.0001f)
+	{
+		bool bPassed = true;
+
+		const FString Label(CaseName);
+
+		// 정수형 수치는 정확히 일치해야 한다.
+		bPassed &= Test.TestEqual(Label + TEXT(" - 추가 탄환 수"),
+			Actual.ExtraProjectiles, Expected.ExtraProjectiles);
+
+		bPassed &= Test.TestEqual(Label + TEXT(" - 관통 횟수"),
+			Actual.PierceCount, Expected.PierceCount);
+
+		// 실수형 수치는 지정된 허용 오차 범위에서 비교한다.
+		bPassed &= Test.TestTrue(Label + TEXT(" - 확산각"),
+			FMath::IsNearlyEqual(Actual.SpreadAngle, Expected.SpreadAngle, Tolerance));
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 피해량 배율"),
+			FMath::IsNearlyEqual(Actual.DamageMultiplier, Expected.DamageMultiplier, Tolerance));
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 탄속 배율"),
+			FMath::IsNearlyEqual(Actual.SpeedMultiplier, Expected.SpeedMultiplier, Tolerance));
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 사거리 배율"),
+			FMath::IsNearlyEqual(Actual.RangeMultiplier, Expected.RangeMultiplier, Tolerance));
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 충돌 반경 배율"),
+			FMath::IsNearlyEqual(Actual.RadiusMultiplier, Expected.RadiusMultiplier, Tolerance));
+
+		return bPassed;
+	}
+
+	/**
+	 * 무기 개조 결합 실패 및 기존 데이터 보존 여부를 검증한다.
+	 *
+	 * 잘못된 수치가 포함된 경우 결합이 실패해야 하며,
+	 * 기존에 적용된 무기 개조 결과는 변경되지 않아야 한다.
+	 */
+	static bool VerifyCombineFailure(FAutomationTestBase& Test, const TCHAR* CaseName, const FWeaponMods& Original, const FWeaponMods& Incoming)
+	{
+		// 원본과 비교할 수 있도록 복사본에서 결합을 수행한다.
+		FWeaponMods Result = Original;
+
+		const bool bRejected = Test.TestFalse(FString::Printf(TEXT("%s - 결합 차단"), CaseName), Result.TryCombine(Incoming));
+
+		// 실패 시에는 미세한 수치 변경도 허용하지 않는다.
+		const bool bPreserved = VerifyMods(Test, CaseName, Result, Original, 0.0f);
+
+		return bRejected && bPreserved;
+	}
 }
 
 /**
@@ -650,6 +708,380 @@ bool FWeaponModInvalidEvaluationTest::RunTest(const FString& Parameters)
 	}
 
 	AddInfo(FString::Printf(TEXT("[WeaponModInvalidEvaluation] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 여러 무기 개조 증강의 정상적인 수치 결합을 검증한다.
+ *
+ * 탄환 수 및 관통 횟수는 합산하고,
+ * 확산각은 최대 360도로 제한하며,
+ * 각 투사체 관련 배율은 독립적으로 곱연산한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModCombineTest, "ProjectYakuza.Growth.WeaponMod.Combine",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModCombineTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 첫 번째 무기 개조 증강을 구성한다.
+	FWeaponMods First;
+
+	First.ExtraProjectiles = 2;
+	First.SpreadAngle = 30.0f;
+	First.DamageMultiplier = 0.7f;
+	First.SpeedMultiplier = 0.8f;
+	First.RangeMultiplier = 0.5f;
+	First.RadiusMultiplier = 1.5f;
+	First.PierceCount = 1;
+
+	// 두 번째 무기 개조 증강을 구성한다.
+	FWeaponMods Second;
+
+	Second.ExtraProjectiles = 4;
+	Second.SpreadAngle = 60.0f;
+	Second.DamageMultiplier = 1.5f;
+	Second.SpeedMultiplier = 1.25f;
+	Second.RangeMultiplier = 1.5f;
+	Second.RadiusMultiplier = 2.0f;
+	Second.PierceCount = 2;
+
+	// 실제 결합 함수와 독립적으로 예상 결과를 지정한다.
+	FWeaponMods Expected;
+
+	Expected.ExtraProjectiles = 6;
+	Expected.SpreadAngle = 90.0f;
+	Expected.DamageMultiplier = 1.05f;
+	Expected.SpeedMultiplier = 1.0f;
+	Expected.RangeMultiplier = 0.75f;
+	Expected.RadiusMultiplier = 3.0f;
+	Expected.PierceCount = 3;
+
+	// 1. 기본값에 무기 개조를 결합하면 원본 수치가 유지되어야 한다.
+	FWeaponMods Result;
+
+	bPassed &= TestTrue(TEXT("첫 번째 무기 개조 결합 성공"), Result.TryCombine(First));
+
+	bPassed &= WeaponModTest::VerifyMods(*this, TEXT("기본값과 결합"), Result, First);
+
+	// 2. 서로 다른 무기 개조의 수치를 결합한다.
+	bPassed &= TestTrue(TEXT("두 번째 무기 개조 결합 성공"), Result.TryCombine(Second));
+
+	bPassed &= WeaponModTest::VerifyMods(*this, TEXT("복합 무기 개조 결과"), Result, Expected);
+
+	// 3. 기본값을 추가로 결합해도 결과는 변경되지 않아야 한다.
+	bPassed &= TestTrue(TEXT("기본값 추가 결합 성공"), Result.TryCombine(FWeaponMods{}));
+
+	bPassed &= WeaponModTest::VerifyMods(*this, TEXT("기본값 추가 후 결과 유지"), Result, Expected);
+
+	// 4. 확산각 합산 결과가 360도를 초과하면 최대값으로 제한한다.
+	FWeaponMods WideSpread;
+	WideSpread.SpreadAngle = 300.0f;
+
+	bPassed &= TestTrue(TEXT("전방위 확산각 결합 성공"), Result.TryCombine(WideSpread));
+
+	Expected.SpreadAngle = 360.0f;
+
+	bPassed &= WeaponModTest::VerifyMods(*this, TEXT("확산각 최대값 제한"), Result, Expected);
+
+	AddInfo(FString::Printf(TEXT("[WeaponModCombine] Extra=%d | Spread=%.1f | Damage=%.3f | Pierce=%d"),
+		Result.ExtraProjectiles, Result.SpreadAngle, Result.DamageMultiplier, Result.PierceCount));
+
+	return bPassed;
+}
+
+/**
+ * 동일한 무기 개조 증강을 서로 다른 순서로 결합해도
+ * 허용 오차 범위에서 동일한 결과가 계산되는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModCombineOrderTest, "ProjectYakuza.Growth.WeaponMod.CombineOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModCombineOrderTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 서로 다른 효과를 가진 무기 개조 3개를 준비한다.
+	FWeaponMods Mods[3];
+
+	// 다중 발사
+	Mods[0].ExtraProjectiles = 2;
+	Mods[0].SpreadAngle = 30.0f;
+	Mods[0].DamageMultiplier = 0.7f;
+	Mods[0].RangeMultiplier = 0.8f;
+
+	// 중량 탄두
+	Mods[1].DamageMultiplier = 1.5f;
+	Mods[1].SpeedMultiplier = 0.8f;
+	Mods[1].RadiusMultiplier = 1.5f;
+
+	// 철갑탄
+	Mods[2].DamageMultiplier = 0.9f;
+	Mods[2].SpeedMultiplier = 1.25f;
+	Mods[2].PierceCount = 2;
+
+	// 실제 결합 순서와 관계없이 기대하는 최종 결과이다.
+	FWeaponMods Expected;
+
+	Expected.ExtraProjectiles = 2;
+	Expected.SpreadAngle = 30.0f;
+	Expected.DamageMultiplier = 0.945f;
+	Expected.SpeedMultiplier = 1.0f;
+	Expected.RangeMultiplier = 0.8f;
+	Expected.RadiusMultiplier = 1.5f;
+	Expected.PierceCount = 2;
+
+	// 세 증강의 모든 획득 순서를 검사한다.
+	const int32 Orders[6][3] =
+	{
+		{0, 1, 2},
+		{0, 2, 1},
+		{1, 0, 2},
+		{1, 2, 0},
+		{2, 0, 1},
+		{2, 1, 0}
+	};
+
+	for (const auto& Order : Orders)
+	{
+		// 각 순서를 독립적으로 검증하기 위해 초기화한다.
+		FWeaponMods Result;
+
+		const FString Label = FString::Printf(TEXT("결합 순서 %d → %d → %d"), Order[0], Order[1], Order[2]);
+
+		// 지정된 순서에 따라 무기 개조를 결합한다.
+		for (const int32 Index : Order)
+		{
+			bPassed &= TestTrue(FString::Printf(TEXT("%s - 증강 %d 결합 성공"), *Label, Index),
+				Result.TryCombine(Mods[Index]));
+		}
+
+		// 모든 결합 순서에서 동일한 예상 결과가 나와야 한다.
+		bPassed &= WeaponModTest::VerifyMods(*this, *Label, Result, Expected);
+
+		++CaseCount;
+	}
+
+	AddInfo(FString::Printf(TEXT("[WeaponModCombineOrder] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 무기 개조 수치의 정수 및 실수 연산 범위를 검증한다.
+ *
+ * 표현 가능한 최대 정수는 허용하고,
+ * 오버플로 및 0으로 감소한 배율의 적용은 차단한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModCombineOverflowTest, "ProjectYakuza.Growth.WeaponMod.CombineOverflow",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModCombineOverflowTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 1. int32 최대값에 정확히 도달하는 경우는 허용한다.
+	{
+		FWeaponMods Result;
+		Result.ExtraProjectiles = MAX_int32 - 1;
+		Result.PierceCount = MAX_int32 - 1;
+
+		FWeaponMods Incoming;
+		Incoming.ExtraProjectiles = 1;
+		Incoming.PierceCount = 1;
+
+		bPassed &= TestTrue(TEXT("int32 최대값 결합 허용"), Result.TryCombine(Incoming));
+
+		bPassed &= TestEqual(TEXT("추가 탄환 수 최대값"), Result.ExtraProjectiles, MAX_int32);
+
+		bPassed &= TestEqual(TEXT("관통 횟수 최대값"), Result.PierceCount, MAX_int32);
+	}
+
+	// 2. 추가 탄환 수의 정수 오버플로를 차단한다.
+	{
+		FWeaponMods Original;
+		Original.ExtraProjectiles = MAX_int32;
+
+		FWeaponMods Incoming;
+		Incoming.ExtraProjectiles = 1;
+
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, TEXT("추가 탄환 오버플로"), Original, Incoming);
+	}
+
+	// 3. 관통 횟수의 정수 오버플로를 차단한다.
+	{
+		FWeaponMods Original;
+		Original.PierceCount = MAX_int32;
+
+		FWeaponMods Incoming;
+		Incoming.PierceCount = 1;
+
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, TEXT("관통 횟수 오버플로"), Original, Incoming);
+	}
+
+	// 4. 유효한 두 배율의 곱이 float 범위를 초과하는 경우를 차단한다.
+	{
+		FWeaponMods Original;
+		Original.DamageMultiplier = std::numeric_limits<float>::max();
+
+		FWeaponMods Incoming;
+		Incoming.DamageMultiplier = 2.0f;
+
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, TEXT("피해량 배율 오버플로"), Original, Incoming);
+	}
+
+	// 5. 두 양수의 곱이 표현 범위보다 작아져
+	// 0으로 변환되는 경우를 차단한다.
+	{
+		FWeaponMods Original;
+		Original.SpeedMultiplier = std::numeric_limits<float>::min();
+
+		FWeaponMods Incoming;
+		Incoming.SpeedMultiplier = std::numeric_limits<float>::min();
+
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, TEXT("탄속 배율 언더플로"), Original, Incoming);
+	}
+
+	AddInfo(FString::Printf(TEXT("[WeaponModCombineOverflow] Cases=5 | Passed=%s"),
+		bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 잘못된 무기 개조 입력값의 결합을 차단하고
+ * 기존에 정상적으로 계산된 수치가 보존되는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModCombineFailureTest, "ProjectYakuza.Growth.WeaponMod.CombineFailure",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModCombineFailureTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 기존에 적용된 무기 개조 결과를 구성한다.
+	FWeaponMods Original;
+
+	Original.ExtraProjectiles = 4;
+	Original.SpreadAngle = 90.0f;
+	Original.DamageMultiplier = 1.5f;
+	Original.SpeedMultiplier = 1.25f;
+	Original.RangeMultiplier = 2.0f;
+	Original.RadiusMultiplier = 1.75f;
+	Original.PierceCount = 3;
+
+	// 각 사례의 결합 실패 및 기존 데이터 보존을 검사한다.
+	const auto Verify = [this, &bPassed, &CaseCount, &Original](const TCHAR* CaseName, const FWeaponMods& Incoming)
+	{
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, CaseName, Original, Incoming);
+
+		++CaseCount;
+	};
+
+	// 1. 음수 추가 탄환 수를 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.ExtraProjectiles = -1;
+
+		Verify(TEXT("음수 추가 탄환"), Incoming);
+	}
+
+	// 2. 음수 관통 횟수를 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.PierceCount = -1;
+
+		Verify(TEXT("음수 관통 횟수"), Incoming);
+	}
+
+	// 3. 음수 확산각을 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.SpreadAngle = -1.0f;
+
+		Verify(TEXT("음수 확산각"), Incoming);
+	}
+
+	// 4. 개별 입력값이 360도를 초과하면 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.SpreadAngle = 361.0f;
+
+		Verify(TEXT("개별 확산각 범위 초과"), Incoming);
+	}
+
+	// 5. 피해량 배율 0을 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.DamageMultiplier = 0.0f;
+
+		Verify(TEXT("피해량 배율 0"), Incoming);
+	}
+
+	// 6. 음수 탄속 배율을 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.SpeedMultiplier = -1.0f;
+
+		Verify(TEXT("음수 탄속 배율"), Incoming);
+	}
+
+	// 7. NaN 사거리 배율을 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.RangeMultiplier = std::numeric_limits<float>::quiet_NaN();
+
+		Verify(TEXT("NaN 사거리 배율"), Incoming);
+	}
+
+	// 8. 무한대 충돌 반경 배율을 차단한다.
+	{
+		FWeaponMods Incoming;
+		Incoming.RadiusMultiplier = std::numeric_limits<float>::infinity();
+
+		Verify(TEXT("무한대 충돌 반경 배율"), Incoming);
+	}
+
+	// 9. 마지막 필드에서 결합에 실패하더라도
+	// 먼저 계산된 나머지 수치가 부분 적용되지 않아야 한다.
+	{
+		FWeaponMods Incoming;
+
+		Incoming.ExtraProjectiles = 10;
+		Incoming.SpreadAngle = 120.0f;
+		Incoming.DamageMultiplier = 3.0f;
+		Incoming.SpeedMultiplier = 2.0f;
+		Incoming.RangeMultiplier = 4.0f;
+		Incoming.PierceCount = 5;
+
+		// 마지막으로 검사하는 필드에 잘못된 값 지정
+		Incoming.RadiusMultiplier = 0.0f;
+
+		Verify(TEXT("마지막 필드 오류 및 부분 적용 차단"), Incoming);
+	}
+
+	// 10. 기존 결과 자체가 유효하지 않은 경우에도
+	// 새로운 증강과의 결합을 허용하지 않는다.
+	{
+		FWeaponMods InvalidOriginal = Original;
+		InvalidOriginal.DamageMultiplier = -1.0f;
+
+		FWeaponMods Incoming;
+		Incoming.ExtraProjectiles = 2;
+
+		bPassed &= WeaponModTest::VerifyCombineFailure(*this, TEXT("잘못된 기존 무기 개조 수치"),
+			InvalidOriginal, Incoming);
+
+		++CaseCount;
+	}
+
+	AddInfo(FString::Printf(TEXT("[WeaponModCombineFailure] Cases=%d | Passed=%s"),
 		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
