@@ -71,6 +71,32 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 
 		bIsValid = false;
 	}
+	// 대체 보상 분류 검증.
+
+	// 현재 기획에서는 대체 후보를 일회성 보상으로만 사용한다.
+	// Fallback으로 등록된 일반 증강이 추첨되는 것을 방지한다.
+	if (Source == EAugmentSource::Fallback && Kind != EAugmentKind::Reward)
+	{
+		Context.AddError(FText::FromString(TEXT("Source: 대체 후보는 Reward 타입이어야 합니다.")));
+
+		bIsValid = false;
+	}
+
+	// 일회성 보상이 일반 추첨이나 히든 진화에 포함되는 것을 방지한다.
+	if (Kind == EAugmentKind::Reward && Source != EAugmentSource::Fallback)
+	{
+		Context.AddError(FText::FromString(TEXT("Kind: 일회성 보상은 Fallback으로 설정해야 합니다.")));
+
+		bIsValid = false;
+	}
+
+	// 일반 증강에 보상 지급 방식이 잘못 지정된 경우를 검사한다.
+	if (Kind != EAugmentKind::Reward && RewardType != ERewardType::None)
+	{
+		Context.AddError(FText::FromString(TEXT("RewardType: 일반 증강의 지급 방식은 None이어야 합니다.")));
+
+		bIsValid = false;
+	}
 
 	//GAS 연동 검증
 	//액티브 증강은 GameAbility 필요
@@ -97,6 +123,89 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		bIsValid = false;
 	}
 
+	// 일회성 보상의 지급 설정 검증.
+	if (Kind == EAugmentKind::Reward)
+	{
+		// 일회성 보상은 강화 단계를 누적하지 않는다.
+		// 기존 데이터 구조와의 호환을 위해 MaxRank를 1로 고정한다.
+		if (MaxRank != 1)
+		{
+			Context.AddError(FText::FromString(TEXT("MaxRank: 일회성 보상의 최대 단계는 1이어야 합니다.")));
+
+			bIsValid = false;
+		}
+
+		// 일회성 보상은 플레이어에게 GameplayAbility를 부여하지 않는다.
+		if (AbilityClass)
+		{
+			Context.AddError(FText::FromString(TEXT("AbilityClass: 일회성 보상에는 Ability를 지정할 수 없습니다.")));
+
+			bIsValid = false;
+		}
+
+		// 지급 방식에 따라 필요한 데이터가 다르므로 개별적으로 검사한다.
+		switch (RewardType)
+		{
+		case ERewardType::Effect:
+			{
+				// GAS 기반 보상에는 GameplayEffect가 필요하다.
+				if (!EffectClass)
+				{
+					Context.AddError(FText::FromString(TEXT("EffectClass: 효과 보상에는 GameplayEffect가 필요합니다.")));
+
+					bIsValid = false;
+				}
+				else
+				{
+					// GE 인스턴스를 생성하지 않고 클래스 기본 설정을 조회한다.
+					const UGameplayEffect* EffectCDO = EffectClass.GetDefaultObject();
+
+					// 일회성 보상에는 즉시 적용 또는 기간제 효과만 허용한다.
+					if (!IsValid(EffectCDO) || EffectCDO->DurationPolicy == EGameplayEffectDurationType::Infinite)
+					{
+						Context.AddError(FText::FromString(TEXT("EffectClass: 보상에는 Instant 또는 Duration 효과가 필요합니다.")));
+
+						bIsValid = false;
+					}
+				}
+
+				// 데이터테이블의 수치를 GE에 전달할 태그가 필요하다.
+				if (!MagnitudeTag.IsValid())
+				{
+					Context.AddError(FText::FromString(TEXT("MagnitudeTag: 효과 보상에는 SetByCaller 태그가 필요합니다.")));
+
+					bIsValid = false;
+				}
+
+				break;
+			}
+
+		case ERewardType::Currency:
+			{
+				// 재화 보상은 게임 결과 정산 시스템에서 처리한다.
+				// GameplayEffect를 통한 능력치 변경과 혼용하지 않는다.
+				if (EffectClass || MagnitudeTag.IsValid())
+				{
+					Context.AddError(FText::FromString(TEXT("Currency: 재화 보상에는 GE와 MagnitudeTag를 지정할 수 없습니다.")));
+
+					bIsValid = false;
+				}
+
+				break;
+			}
+
+		default:
+			{
+				// 지급 방식이 지정되지 않은 보상을 차단한다.
+				Context.AddError(FText::FromString(TEXT("RewardType: 보상 지급 방식을 지정해야 합니다.")));
+
+				bIsValid = false;
+
+				break;
+			}
+		}
+	}
+
 	//효과 수치 검증
 	//Nan 및 무한대 수치가 적용되는것 방지.
 	if (!FMath::IsFinite(Magnitude.Value))
@@ -110,6 +219,45 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 	if (Magnitude.IsDataValid(Context,TEXT("FAugmentRow.Magnitude")) == EDataValidationResult::Invalid)
 	{
 		bIsValid = false;
+	}
+
+	// 일회성 보상의 실제 지급 수치를 검증한다.
+	if (Kind == EAugmentKind::Reward)
+	{
+		float RewardValue = 0.0f;
+		const FRealCurve* EvaluatedCurve = nullptr;
+
+		// 보상은 강화 단계가 없으므로 항상 1단계 기준으로 평가한다.
+		// 고정값과 CurveTable 기반 설정을 모두 지원한다.
+		const bool bEvaluated = Magnitude.EvaluateCurveAtLevel(RewardValue,EvaluatedCurve,1.0f,TEXT("FAugmentRow::IsDataValid"),
+			false);
+
+		// 수치 조회 실패, NaN, 무한대 및 0 이하 보상을 차단한다.
+		if (!bEvaluated || !FMath::IsFinite(RewardValue) || RewardValue <= 0.0f)
+		{
+			Context.AddError(FText::FromString(TEXT("Magnitude: 보상 수치는 유효한 양수여야 합니다.")));
+
+			bIsValid = false;
+		}
+		else if (RewardType == ERewardType::Currency)
+		{
+			// 재화는 정수 단위로 지급하므로 소수점 입력을 허용하지 않는다.
+			if (RewardValue != FMath::FloorToFloat(RewardValue))
+			{
+				Context.AddError(FText::FromString(TEXT("Magnitude: 재화 지급량은 정수여야 합니다.")));
+
+				bIsValid = false;
+			}
+			// 재화 지급량이 int64의 표현 범위를 초과하는 것을 방지한다.
+			// float 변환 과정에서 MAX_int64가 2^63으로 반올림되므로
+			// 해당 경계값 이상을 차단한다.
+			if (RewardValue >= static_cast<float>(MAX_int64))
+			{
+				Context.AddError(FText::FromString(TEXT("Magnitude: 재화 지급량이 허용 범위를 초과했습니다.")));
+
+				bIsValid = false;
+			}
+		}
 	}
 
 	//모든 검증 결과 종합 후 반환

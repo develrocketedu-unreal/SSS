@@ -5,6 +5,64 @@
 #include "Engine/DataTable.h"
 #include "Engine/CurveTable.h"
 #include "UObject/StrongObjectPtr.h"
+#include "AbilitySystem/AugmentTags.h"
+#include "GameplayEffect.h"
+#include "Curves/RichCurve.h"
+
+// 증강 자동화 테스트에서만 사용하는 임시 데이터 생성 함수.
+// 실제 게임의 데이터테이블 및 에셋은 변경하지 않는다.
+namespace AugmentTest
+{
+    /**
+     * 지정된 등급의 일반 증강 데이터를 생성한다.
+     */
+    static FAugmentRow MakeNormal(EAugmentGrade Grade)
+    {
+        FAugmentRow Row;
+
+        Row.Kind = EAugmentKind::Passive;
+        Row.Source = EAugmentSource::Normal;
+        Row.Grade = Grade;
+        Row.Weight = 100.0f;
+        Row.MaxRank = 5;
+
+        return Row;
+    }
+
+    /**
+     * 후보 보충 검증용 대체 보상 데이터를 생성한다.
+     *
+     * 실제 효과 적용은 이번 테스트의 범위에 포함하지 않는다.
+     * 기본 GameplayEffect의 Instant 정책을 활용한다.
+     */
+    static FAugmentRow MakeFallback()
+    {
+        FAugmentRow Row;
+
+        Row.Kind = EAugmentKind::Reward;
+        Row.Source = EAugmentSource::Fallback;
+        Row.RewardType = ERewardType::Effect;
+        Row.MaxRank = 1;
+
+        // 기존 프로젝트의 네이티브 GameplayTag를 재사용한다.
+        Row.EffectClass = UGameplayEffect::StaticClass();
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+        Row.Magnitude.Value = 1.3f;
+
+        return Row;
+    }
+
+    /**
+     * 테스트 전용 등급 가중치 커브를 생성한다.
+     * 하나의 키를 사용하여 테스트 레벨에서 고정된 값을 제공한다.
+     */
+    static void AddGradeCurve(UCurveTable* Table,FName RowName,float Weight)
+    {
+        FRichCurve& Curve = Table->AddRichCurve(RowName);
+
+        Curve.AddKey(1.0f, Weight);
+    }
+}
 
 // 증강 후보 추첨 무결성 검증 테스트 등록.
 // 에디터 환경에서 프로젝트 자동화 테스트로 실행한다.
@@ -209,5 +267,790 @@ bool FAugmentInsufficientPoolTest::RunTest(const FString& Parameters)
 
     return !HasAnyErrors();
 }
+
+// 증강 후보 보관 및 재추첨 방지 자동화 테스트.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentOfferPersistenceTest,"ProjectYakuza.Growth.Augment.OfferPersistence",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentOfferPersistenceTest::RunTest(const FString& Parameters)
+{
+    // 실제 게임에서 사용하는 증강 데이터테이블을 로드한다.
+    UDataTable* AugmentTable = LoadObject<UDataTable>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/DT_Augment.DT_Augment"));
+
+    UCurveTable* RateTable = LoadObject<UCurveTable>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Data/CT_AugmentRate.CT_AugmentRate"));
+
+    // 필수 데이터 로드 여부를 확인한다.
+    if (!TestNotNull(TEXT("AugmentTable loaded"), AugmentTable))
+    {
+        return false;
+    }
+
+    if (!TestNotNull(TEXT("AugmentRateTable loaded"), RateTable))
+    {
+        return false;
+    }
+
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 기존 추첨 테스트와 동일한 환경을 구성한다.
+    Growth->AugmentTable = AugmentTable;
+    Growth->AugmentRateTable = RateTable;
+    Growth->Level = 24;
+    Growth->AugmentRandom.Initialize(12345);
+
+    TArray<FName> Offers;
+
+    // 1. 선택권이 없는 상태에서는 후보를 생성할 수 없어야 한다.
+    Growth->PendingChoices = 0;
+
+    // 이전 결과가 정상적으로 초기화되는지도 함께 검증한다.
+    Offers.Add(TEXT("PreviousOffer"));
+
+    TestFalse(TEXT("Cannot request offers without pending choices"),Growth->TryGetOffers(Offers));
+
+    TestEqual(TEXT("Output must be empty without pending choices"),Offers.Num(),0);
+
+    TestEqual(TEXT("No offers must be cached"),Growth->CurrentOffers.Num(),0);
+
+    // 2. 레벨업으로 선택권을 획득한 상태를 구성한다.
+    Growth->PendingChoices = 1;
+
+    TArray<FName> FirstOffers;
+
+    // 최초 요청 시 새로운 후보가 생성되어야 한다.
+    if (!TestTrue(TEXT("First offer request must succeed"),Growth->TryGetOffers(FirstOffers)))
+    {
+        return false;
+    }
+
+    // 정상적인 후보 3개가 생성되었는지 확인한다.
+    if (!TestEqual(TEXT("First offer count"),FirstOffers.Num(),3))
+    {
+        return false;
+    }
+
+    // 반환된 후보와 컴포넌트 내부에 보관된 후보가
+    // 내용과 순서까지 동일한지 검증한다.
+    TestTrue(TEXT("Cached offers must match returned offers"),Growth->CurrentOffers == FirstOffers);
+
+    // 최초 추첨이 완료된 직후의 난수 상태를 저장한다.
+    const int32 SeedAfterFirstRoll = Growth->AugmentRandom.GetCurrentSeed();
+
+    // 3. 선택창을 반복해서 열고 닫는 상황을 가정한다.
+    constexpr int32 RequestCount = 100;
+
+    int32 FailedRequests = 0;
+    int32 ChangedOffers = 0;
+    int32 RandomChanges = 0;
+
+    for (int32 Index = 0; Index < RequestCount; ++Index)
+    {
+        TArray<FName> RepeatedOffers;
+
+        // 기존 후보가 정상적으로 반환되어야 한다.
+        if (!Growth->TryGetOffers(RepeatedOffers))
+        {
+            ++FailedRequests;
+            continue;
+        }
+
+        // 후보의 종류와 표시 순서가 모두 유지되어야 한다.
+        if (RepeatedOffers != FirstOffers)
+        {
+            ++ChangedOffers;
+        }
+
+        // 기존 후보를 조회할 때는 난수를 소비하지 않아야 한다.
+        if (Growth->AugmentRandom.GetCurrentSeed() != SeedAfterFirstRoll)
+        {
+            ++RandomChanges;
+        }
+    }
+
+    // 반복 요청 결과를 기록한다.
+    AddInfo(FString::Printf(TEXT("[OfferPersistence] Requests=%d | Failed=%d | Changed=%d | RandomChanges=%d"),
+        RequestCount,FailedRequests,ChangedOffers,RandomChanges));
+
+    TestEqual(TEXT("All repeated requests must succeed"),FailedRequests,0);
+
+    TestEqual(TEXT("Offers must remain unchanged"),ChangedOffers,0);
+
+    TestEqual(TEXT("Random state must remain unchanged"),RandomChanges,0);
+
+    // 후보 조회만으로 선택권이 소모되면 안 된다.
+    TestEqual(TEXT("Pending choices must remain unchanged"),Growth->GetPendingChoices(),1);
+
+    return !HasAnyErrors();
+}
+
+// 증강 선택 유효성 검증 자동화 테스트.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FAugmentSelectionValidationTest,
+    "ProjectYakuza.Growth.Augment.SelectionValidation",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentSelectionValidationTest::RunTest(const FString& Parameters)
+{
+    // 실제 플레이어와 독립적인 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 선택 후보와 미선택 후보를 구분하기 위한 임시 테이블.
+    TStrongObjectPtr<UDataTable> TestTable(NewObject<UDataTable>());
+
+    if (!TestNotNull(TEXT("Test table created"), TestTable.Get()))
+    {
+        return false;
+    }
+
+    TestTable->RowStruct = FAugmentRow::StaticStruct();
+
+    // 일반 추첨 조건을 만족하는 증강 데이터를 구성한다.
+    FAugmentRow TestRow;
+    TestRow.Kind = EAugmentKind::Passive;
+    TestRow.Grade = EAugmentGrade::Bronze;
+    TestRow.Source = EAugmentSource::Normal;
+    TestRow.Weight = 100.0f;
+    TestRow.MaxRank = 5;
+
+    const FName IdA(TEXT("TestAugmentA"));
+    const FName IdB(TEXT("TestAugmentB"));
+    const FName IdC(TEXT("TestAugmentC"));
+    const FName IdD(TEXT("TestAugmentD"));
+
+    TestTable->AddRow(IdA, TestRow);
+    TestTable->AddRow(IdB, TestRow);
+    TestTable->AddRow(IdC, TestRow);
+    TestTable->AddRow(IdD, TestRow);
+
+    Growth->AugmentTable = TestTable.Get();
+
+    // 1. 선택권은 있지만 후보가 생성되지 않은 상태.
+    Growth->PendingChoices = 1;
+
+    TestFalse(TEXT("Cannot select before offers are generated"),Growth->CanSelectAugment(IdA));
+
+    // 2. 후보는 생성되었지만 선택권이 없는 상태.
+    Growth->CurrentOffers = {IdA, IdB, IdC};
+    Growth->PendingChoices = 0;
+
+    TestFalse(TEXT("Cannot select without pending choices"),Growth->CanSelectAugment(IdA));
+
+    // 3. 정상적인 선택 환경 구성.
+    Growth->PendingChoices = 1;
+
+    TestTrue(TEXT("Offered augment A must be selectable"),Growth->CanSelectAugment(IdA));
+
+    TestTrue(TEXT("Offered augment B must be selectable"),Growth->CanSelectAugment(IdB));
+
+    TestTrue(TEXT("Offered augment C must be selectable"),Growth->CanSelectAugment(IdC));
+
+    // 4. 유효하지 않은 ID 선택 차단.
+    TestFalse(TEXT("Cannot select an empty ID"),Growth->CanSelectAugment(NAME_None));
+
+    // 5. 데이터테이블에는 존재하지만
+    // 현재 선택창에 등장하지 않은 증강 선택 차단.
+    TestFalse(TEXT("Cannot select an unoffered augment"),Growth->CanSelectAugment(IdD));
+
+    // 6. 후보 생성 이후 원본 데이터가 삭제된 상황을 가정한다.
+    TestTable->RemoveRow(IdC);
+
+    TestFalse(TEXT("Cannot select a missing data table row"),Growth->CanSelectAugment(IdC));
+
+    // 이후 검증을 위해 삭제한 데이터를 복원한다.
+    TestTable->AddRow(IdC, TestRow);
+
+    // 7. 최대 강화 직전에는 추가 획득이 가능해야 한다.
+    Growth->AugmentRanks.Add(IdA, 4);
+
+    TestTrue(
+        TEXT("Rank 4 augment must be selectable"),
+        Growth->CanSelectAugment(IdA));
+
+    // 8. 최대 강화 단계에 도달하면 추가 획득을 차단한다.
+    Growth->AugmentRanks.Add(IdA, 5);
+
+    TestFalse(TEXT("Max rank augment must not be selectable"),Growth->CanSelectAugment(IdA));
+
+    // 9. 선택 가능 여부를 검사하는 과정에서
+    // 선택권 및 강화 단계가 변경되지 않아야 한다.
+    TestEqual(TEXT("Validation must not consume pending choices"),Growth->GetPendingChoices(),1);
+
+    TestEqual(TEXT("Validation must not change augment rank"),Growth->GetAugmentRank(IdA),5);
+
+    // 후보 목록이 그대로 유지되는지 확인한다.
+    const TArray<FName> ExpectedOffers = {IdA, IdB, IdC};
+
+    TestTrue(TEXT("Validation must not change current offers"),Growth->CurrentOffers == ExpectedOffers);
+
+    AddInfo(FString::Printf(TEXT("[SelectionValidation] PendingChoices=%d | CurrentOffers=%d | RankA=%d"),
+        Growth->GetPendingChoices(),Growth->CurrentOffers.Num(),Growth->GetAugmentRank(IdA)));
+
+    return !HasAnyErrors();
+}
+
+// 일반 증강 후보 수에 따른 대체 보상 보충 검증.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FAugmentFallbackOffersTest,
+    "ProjectYakuza.Growth.Augment.FallbackOffers",
+    EAutomationTestFlags::EditorContext |
+    EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentFallbackOffersTest::RunTest(
+    const FString& Parameters)
+{
+    // 실제 플레이어와 독립적인 테스트 환경을 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(
+        NewObject<UGrowthComponent>());
+
+    TStrongObjectPtr<UDataTable> Table(
+        NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Rates(
+        NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get())
+        || !TestNotNull(TEXT("Table created"), Table.Get())
+        || !TestNotNull(TEXT("Rates created"), Rates.Get()))
+    {
+        return false;
+    }
+
+    // 실제 증강 데이터와 동일한 행 구조를 사용한다.
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 브론즈 등급만 사용하는 독립적인 추첨 환경을 구성한다.
+    AugmentTest::AddGradeCurve(
+        Rates.Get(), TEXT("Bronze"), 100.0f);
+
+    Growth->AugmentTable = Table.Get();
+    Growth->AugmentRateTable = Rates.Get();
+    Growth->Level = 1;
+
+    // 테스트 결과를 재현할 수 있도록 난수 시드를 고정한다.
+    Growth->AugmentRandom.Initialize(12345);
+
+    // 일반 후보 수를 4개부터 0개까지 줄여가며 검증한다.
+    for (int32 NormalCount = 4; NormalCount >= 0; --NormalCount)
+    {
+        // 이전 테스트의 데이터가 다음 테스트에 영향을 주지 않도록 초기화한다.
+        Table->EmptyTable();
+
+        TSet<FName> NormalIds;
+        TSet<FName> FallbackIds;
+
+        // 일반 증강 생성.
+        for (int32 Index = 0; Index < NormalCount; ++Index)
+        {
+            const FName Id(*FString::Printf(TEXT("Normal_%d"), Index));
+
+            Table->AddRow(Id,AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+            NormalIds.Add(Id);
+        }
+
+        // 대체 보상 3개 생성.
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            const FName Id(*FString::Printf(TEXT("Fallback_%d"), Index));
+
+            Table->AddRow(Id,AugmentTest::MakeFallback());
+
+            FallbackIds.Add(Id);
+        }
+
+        // 일반 증강을 우선 사용하고 부족한 수만큼 보충해야 한다.
+        const int32 ExpectedNormal = FMath::Min(NormalCount, 3);
+
+        const int32 ExpectedFallback = 3 - ExpectedNormal;
+
+        int32 Failed = 0;
+
+        // 난수에 따라 결과가 달라져도 구성 규칙이 유지되는지 검사한다.
+        for (int32 Roll = 0; Roll < 1000; ++Roll)
+        {
+            TArray<FName> Offers;
+
+            if (!Growth->TryRollAugments(Offers) || Offers.Num() != 3)
+            {
+                ++Failed;
+                continue;
+            }
+
+            TSet<FName> UniqueIds;
+
+            int32 ActualNormal = 0;
+            int32 ActualFallback = 0;
+
+            // 후보 ID의 중복 여부 및 종류별 개수를 검사한다.
+            for (const FName& Id : Offers)
+            {
+                UniqueIds.Add(Id);
+
+                if (NormalIds.Contains(Id))
+                {
+                    ++ActualNormal;
+                }
+                else if (FallbackIds.Contains(Id))
+                {
+                    ++ActualFallback;
+                }
+            }
+
+            // 미등록 ID가 포함된 경우에도 개수 검증에서 실패한다.
+            if (UniqueIds.Num() != 3 || ActualNormal != ExpectedNormal || ActualFallback != ExpectedFallback)
+            {
+                ++Failed;
+            }
+        }
+
+        TestEqual(FString::Printf(TEXT("Fallback composition with %d normal candidates"),
+                NormalCount),Failed,0);
+
+        AddInfo(FString::Printf(TEXT("[FallbackOffers] Normal=%d | ExpectedNormal=%d | ExpectedFallback=%d | Rolls=1000 | Failed=%d"),
+            NormalCount,ExpectedNormal,ExpectedFallback,Failed));
+    }
+
+    // 일반 후보와 대체 보상을 합쳐도 3개 미만이면 실패해야 한다.
+    Table->EmptyTable();
+
+    Table->AddRow(TEXT("Normal_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    Table->AddRow(TEXT("Fallback_A"),AugmentTest::MakeFallback());
+
+    TArray<FName> Offers;
+
+    // 이전 결과가 남아 있어도 실패 시 초기화되어야 한다.
+    Offers.Add(TEXT("PreviousOffer"));
+
+    AddExpectedMessagePlain(TEXT("[Growth] Not enough candidates: 2 / 3"),ELogVerbosity::Warning,
+        EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Insufficient mixed pool must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Failed roll must clear previous offers"),Offers.Num(),0);
+
+    return !HasAnyErrors();
+}
+
+// 등급별 등장 가중치가 0인 경우의 대체 보상 처리 검증.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentZeroWeightFallbackTest,"ProjectYakuza.Growth.Augment.ZeroWeightFallback",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentZeroWeightFallbackTest::RunTest(const FString& Parameters)
+{
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Rates(NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get())
+        || !TestNotNull(TEXT("Table created"), Table.Get())
+        || !TestNotNull(TEXT("Rates created"), Rates.Get()))
+    {
+        return false;
+    }
+
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 현재 레벨에서 브론즈만 등장할 수 있도록 구성한다.
+    AugmentTest::AddGradeCurve(Rates.Get(), TEXT("Bronze"), 100.0f);
+
+    AugmentTest::AddGradeCurve(Rates.Get(), TEXT("Gold"), 0.0f);
+
+    Growth->AugmentTable = Table.Get();
+    Growth->AugmentRateTable = Rates.Get();
+    Growth->Level = 1;
+    Growth->AugmentRandom.Initialize(12345);
+
+    // 일반 증강 3개 구성.
+    Table->AddRow(TEXT("Bronze_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    Table->AddRow(TEXT("Gold_A"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    Table->AddRow(TEXT("Gold_B"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    // 대체 보상 3개 구성.
+    Table->AddRow(TEXT("Fallback_A"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_B"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_C"),AugmentTest::MakeFallback());
+
+    TArray<FName> Offers;
+
+    // Case 1. 일반 후보 중 브론즈만 등장 가능하다.
+    // 브론즈 1개와 대체 보상 2개가 선정되어야 한다.
+    TestTrue(TEXT("Mixed weight roll succeeds"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Three offers"), Offers.Num(), 3);
+
+    TestTrue(TEXT("Bronze must be selected"),Offers.Contains(FName(TEXT("Bronze_A"))));
+
+    TestFalse(TEXT("Gold A must not appear"),Offers.Contains(FName(TEXT("Gold_A"))));
+
+    TestFalse(TEXT("Gold B must not appear"),Offers.Contains(FName(TEXT("Gold_B"))));
+
+    AddInfo(FString::Printf(TEXT("[ZeroWeightFallback] Mixed | Offers=%d"),Offers.Num()));
+
+    // Case 2. 모든 일반 후보의 등장 확률이 0이다.
+    // 대체 보상만으로 선택지 3개를 구성해야 한다.
+    Table->RemoveRow(TEXT("Bronze_A"));
+
+    Table->AddRow(TEXT("Gold_C"),AugmentTest::MakeNormal(EAugmentGrade::Gold));
+
+    TestTrue(TEXT("Fallback only roll succeeds"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Three fallback offers"),Offers.Num(),3);
+
+    TestTrue(TEXT("Fallback A selected"),Offers.Contains(FName(TEXT("Fallback_A"))));
+
+    TestTrue(TEXT("Fallback B selected"),Offers.Contains(FName(TEXT("Fallback_B"))));
+
+    TestTrue(TEXT("Fallback C selected"),Offers.Contains(FName(TEXT("Fallback_C"))));
+
+    AddInfo(FString::Printf(TEXT("[ZeroWeightFallback] AllZero | Offers=%d"),Offers.Num()));
+
+    // Case 3. 정상적으로 추첨 가능한 후보가 부족하다.
+    // 일반 후보가 존재하더라도 0 가중치 후보는 선택할 수 없다.
+    Table->RemoveRow(TEXT("Fallback_B"));
+    Table->RemoveRow(TEXT("Fallback_C"));
+    Table->RemoveRow(TEXT("Gold_C"));
+
+    Table->AddRow(TEXT("Bronze_A"),AugmentTest::MakeNormal(EAugmentGrade::Bronze));
+
+    AddExpectedMessagePlain(TEXT("[Growth] Failed to fill fallback offers."),ELogVerbosity::Warning,
+        EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Insufficient eligible candidates must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Failed roll clears output"),Offers.Num(),0);
+
+    // Case 4. 필수 커브가 누락된 데이터 오류 검증.
+    // 대체 보상이 충분해도 잘못된 커브를 무시하면 안 된다.
+    Table->AddRow(TEXT("Fallback_B"),AugmentTest::MakeFallback());
+
+    Table->AddRow(TEXT("Fallback_C"),AugmentTest::MakeFallback());
+
+    // Gold 커브가 존재하지 않는 별도의 테스트 테이블을 생성한다.
+    TStrongObjectPtr<UCurveTable> InvalidRates(NewObject<UCurveTable>());
+
+    AugmentTest::AddGradeCurve(InvalidRates.Get(), TEXT("Bronze"), 100.0f);
+
+    Growth->AugmentRateTable = InvalidRates.Get();
+
+    AddExpectedMessagePlain(TEXT("[Growth] Missing grade curve"),ELogVerbosity::Error,EAutomationExpectedMessageFlags::Contains,1);
+
+    TestFalse(TEXT("Missing grade curve must fail"),Growth->TryRollAugments(Offers));
+
+    TestEqual(TEXT("Invalid curve clears output"),Offers.Num(),0);
+
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentCurrencyRewardTest,"ProjectYakuza.Growth.Augment.CurrencyReward",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentCurrencyRewardTest::RunTest(const FString& Parameters)
+{
+    // 실제 캐릭터 및 외부 데이터 에셋에 의존하지 않는
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 테스트 전용 재화 보상 데이터를 구성한다.
+    const FName Id(TEXT("Salvage"));
+
+    FAugmentRow Row;
+
+    Row.Kind = EAugmentKind::Reward;
+    Row.Source = EAugmentSource::Fallback;
+    Row.RewardType = ERewardType::Currency;
+    Row.MaxRank = 1;
+    Row.Magnitude.Value = 100.0f;
+
+    // Case 1. 초기 재화가 0인지 검사한다.
+    TestEqual(TEXT("Initial currency must be zero"),Growth->GetRewardCurrency(), int64(0));
+
+    // Case 2. 동일한 재화 보상을 반복 획득해도
+    // 정상적으로 지급되고 누적되는지 검사한다.
+    for (int32 Index = 1; Index <= 6; ++Index)
+    {
+        TestTrue(TEXT("Currency reward must succeed"),Growth->ApplyReward(Id, Row));
+
+        TestEqual(TEXT("Currency must accumulate"),Growth->GetRewardCurrency(), int64(Index) * 100);
+    }
+
+    AddInfo(FString::Printf(TEXT("[CurrencyReward] Repeated=6 | Total=%lld"),static_cast<long long>(Growth->GetRewardCurrency())));
+
+    // Case 3. 0, 음수, 소수점 지급량을 거부하고
+    // 기존 누적 재화가 유지되는지 검사한다.
+    for (float InvalidAmount : {0.0f, -1.0f, 1.5f})
+    {
+        Row.Magnitude.Value = InvalidAmount;
+
+        TestFalse(TEXT("Invalid currency offer must be rejected"),Growth->CanOfferFallback(Id, Row));
+
+        TestFalse(TEXT("Invalid currency payment must fail"),Growth->ApplyReward(Id, Row));
+
+        TestEqual(TEXT("Invalid payment must preserve currency"),Growth->GetRewardCurrency(), int64(600));
+    }
+
+    AddInfo(TEXT("[CurrencyReward] Invalid amounts rejected"));
+
+    // Case 4. int64의 최댓값에 정확히 도달하는 지급은 허용한다.
+    Row.Magnitude.Value = 100.0f;
+
+    Growth->RewardCurrency = MAX_int64 - 100;
+
+    TestTrue(TEXT("Exact maximum currency must be allowed"),Growth->ApplyReward(Id, Row));
+
+    TestEqual(TEXT("Currency must reach int64 maximum"),Growth->GetRewardCurrency(), int64(MAX_int64));
+
+    // Case 5. 최댓값을 초과하는 추가 지급을 거부한다.
+    TestFalse(TEXT("Overflow offer must be rejected"),Growth->CanOfferFallback(Id, Row));
+
+    TestFalse(TEXT("Currency overflow must be prevented"),Growth->ApplyReward(Id, Row));
+
+    TestEqual(TEXT("Overflow must preserve existing currency"),Growth->GetRewardCurrency(), int64(MAX_int64));
+
+    AddInfo(TEXT("[CurrencyReward] Overflow prevention verified"));
+
+    return !HasAnyErrors();
+}
+
+// 증강 카드의 표시 정보와 조회 과정의 상태 보존을 검증한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentCardDataTest,"ProjectYakuza.Growth.Augment.CardData",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+)
+
+bool FAugmentCardDataTest::RunTest(const FString& Parameters)
+{
+    // 테스트 전용 성장 컴포넌트를 생성한다.
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    // 실제 프로젝트 에셋에 의존하지 않는 임시 테이블을 생성한다.
+    TStrongObjectPtr<UDataTable> Table(NewObject<UDataTable>());
+
+    TStrongObjectPtr<UCurveTable> Values(NewObject<UCurveTable>());
+
+    if (!TestNotNull(TEXT("Growth created"), Growth.Get()) ||
+        !TestNotNull(TEXT("Table created"), Table.Get()) ||
+        !TestNotNull(TEXT("Values created"), Values.Get()))
+    {
+        return false;
+    }
+
+    // 실제 증강 데이터테이블과 동일한 행 구조체를 사용한다.
+    Table->RowStruct = FAugmentRow::StaticStruct();
+
+    // 테스트에서 사용할 증강 ID를 정의한다.
+    const FName AttackId(TEXT("AttackSpeed"));
+    const FName HealId(TEXT("EmergencyRepair"));
+    const FName CurrencyId(TEXT("Salvage"));
+
+    // 실제 급속 재장전과 동일한 강화 단계별 배율을 구성한다.
+    FRichCurve& AttackCurve = Values->AddRichCurve(AttackId);
+
+    AttackCurve.AddKey(1.0f, 1.2f);
+    AttackCurve.AddKey(2.0f, 1.4f);
+    AttackCurve.AddKey(3.0f, 1.6f);
+    AttackCurve.AddKey(4.0f, 1.8f);
+    AttackCurve.AddKey(5.0f, 2.0f);
+
+    // 기존 테스트 헬퍼를 재사용하여 일반 패시브를 생성한다.
+    FAugmentRow AttackRow = AugmentTest::MakeNormal(EAugmentGrade::Bronze);
+
+    AttackRow.DisplayName = FText::FromString(TEXT("급속 재장전"));
+    AttackRow.EffectLabel = FText::FromString(TEXT("공격속도 증가"));
+    AttackRow.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+    // 강화 단계에 따라 서로 다른 수치를 조회하도록 커브를 연결한다.
+    AttackRow.Magnitude.SetScalingValue(1.0f, AttackId, Values.Get());
+
+    Table->AddRow(AttackId, AttackRow);
+
+    // 즉시 회복 보상의 표시 데이터를 구성한다.
+    // 실제 GE 적용은 이번 테스트의 검증 범위에서 제외한다.
+    FAugmentRow HealRow = AugmentTest::MakeFallback();
+
+    HealRow.DisplayName = FText::FromString(TEXT("긴급 수복"));
+    HealRow.MagnitudeTag = AugmentTags::HealAmount;
+    HealRow.Magnitude.Value = 0.3f;
+
+    Table->AddRow(HealId, HealRow);
+
+    // 재화 보상은 GameplayEffect와 GameplayTag를 사용하지 않는다.
+    FAugmentRow CurrencyRow;
+
+    CurrencyRow.DisplayName = FText::FromString(TEXT("전리품 회수"));
+    CurrencyRow.Kind = EAugmentKind::Reward;
+    CurrencyRow.Source = EAugmentSource::Fallback;
+    CurrencyRow.RewardType = ERewardType::Currency;
+    CurrencyRow.MaxRank = 1;
+    CurrencyRow.Magnitude.Value = 100.0f;
+
+    Table->AddRow(CurrencyId, CurrencyRow);
+
+    // 실제 카드 조회가 가능한 상태를 직접 구성한다.
+    Growth->AugmentTable = Table.Get();
+    Growth->PendingChoices = 1;
+    Growth->CurrentOffers = { AttackId, HealId, CurrencyId };
+
+    // 카드 조회 결과를 저장한다.
+    FAugmentCardData Card;
+
+    // Case 1. 신규 패시브 획득 시 현재 단계는 0, 다음 단계는 1이다.
+    TestTrue(TEXT("New passive card must be available"),Growth->TryGetCardData(AttackId, Card));
+
+    TestEqual(TEXT("Card ID"), Card.Id, AttackId);
+
+    TestEqual(TEXT("Display name"),Card.DisplayName.ToString(), FString(TEXT("급속 재장전")));
+
+    TestEqual(TEXT("Card kind"),Card.Kind, EAugmentKind::Passive);
+
+    TestEqual(TEXT("Card grade"),Card.Grade, EAugmentGrade::Bronze);
+
+    TestEqual(TEXT("New passive current rank"),Card.CurrentRank, 0);
+
+    TestEqual(TEXT("New passive next rank"),Card.NextRank, 1);
+
+    TestEqual(TEXT("Passive max rank"),Card.MaxRank, 5);
+
+    TestEqual(TEXT("Attack speed display format"),Card.ValueFormat, EAugmentValueFormat::Multiplier);
+
+    TestTrue(TEXT("New passive current value must be zero"),FMath::IsNearlyZero(Card.CurrentValue));
+
+    TestTrue(TEXT("New passive next value must be 1.2"),FMath::IsNearlyEqual(Card.NextValue, 1.2f));
+
+    // Case 2. 급속 재장전을 이미 2단계 보유한 상태를 구성한다.
+    Growth->AugmentRanks.Add(AttackId, 2);
+
+    TestTrue(TEXT("Owned passive card must be available"),Growth->TryGetCardData(AttackId, Card));
+
+    TestEqual(TEXT("Owned passive current rank"),Card.CurrentRank, 2);
+
+    TestEqual(TEXT("Owned passive next rank"),Card.NextRank, 3);
+
+    // Case 3. 현재 단계와 다음 단계의 커브 수치를 각각 검증한다.
+    TestTrue(TEXT("Current multiplier must be 1.4"),FMath::IsNearlyEqual(Card.CurrentValue, 1.4f));
+
+    TestTrue(TEXT("Next multiplier must be 1.6"),FMath::IsNearlyEqual(Card.NextValue, 1.6f));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Passive | Rank=%d->%d | Value=%.2f->%.2f"),
+        Card.CurrentRank,Card.NextRank,Card.CurrentValue,Card.NextValue));
+
+    // Case 4. 즉시 회복 보상은 강화 단계와 이전 효과 수치를 표시하지 않는다.
+    TestTrue(TEXT("Heal card must be available"),Growth->TryGetCardData(HealId, Card));
+
+    TestEqual(TEXT("Heal card kind"),Card.Kind, EAugmentKind::Reward);
+
+    TestEqual(TEXT("Heal reward type"),Card.RewardType, ERewardType::Effect);
+
+    TestEqual(TEXT("Heal display format"),Card.ValueFormat, EAugmentValueFormat::Percent);
+
+    TestEqual(TEXT("Reward current rank"),Card.CurrentRank, 0);
+
+    TestEqual(TEXT("Reward next rank"),Card.NextRank, 0);
+
+    TestEqual(TEXT("Reward max rank"),Card.MaxRank, 0);
+
+    TestTrue(TEXT("Heal amount must be 30 percent"),FMath::IsNearlyEqual(Card.NextValue, 0.3f));
+
+    TestTrue(TEXT("Instant reward duration must be zero"),FMath::IsNearlyZero(Card.Duration));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Heal | Value=%.2f"),Card.NextValue));
+
+    // Case 5. 재화 보상의 지급 방식과 지급 예정 수치를 검증한다.
+    TestTrue(TEXT("Currency card must be available"),Growth->TryGetCardData(CurrencyId, Card));
+
+    TestEqual(TEXT("Currency reward type"),Card.RewardType, ERewardType::Currency);
+
+    TestEqual(TEXT("Currency display format"),Card.ValueFormat, EAugmentValueFormat::Currency);
+
+    TestTrue(TEXT("Currency value must be 100"),FMath::IsNearlyEqual(Card.NextValue, 100.0f));
+
+    // 카드 조회만으로 실제 재화가 지급되어서는 안 된다.
+    TestEqual(TEXT("Card lookup must not grant currency"),Growth->GetRewardCurrency(), int64(0));
+
+    AddInfo(FString::Printf(TEXT("[CardData] Currency | Value=%.2f"),Card.NextValue));
+
+    // Case 6. 현재 후보에 포함되지 않은 ID의 조회를 거부한다.
+    const FName InvalidId(TEXT("InvalidAugment"));
+
+    TestFalse(TEXT("Invalid card lookup must fail"),Growth->TryGetCardData(InvalidId, Card));
+
+    // Case 7. 실패한 조회에 이전 카드 정보가 남아 있지 않아야 한다.
+    TestTrue(TEXT("Failed lookup must clear ID"),Card.Id.IsNone());
+
+    TestTrue(TEXT("Failed lookup must clear display name"),Card.DisplayName.IsEmpty());
+
+    TestTrue(TEXT("Failed lookup must clear value"),FMath::IsNearlyZero(Card.NextValue));
+
+    TestEqual(TEXT("Failed lookup must clear format"),Card.ValueFormat, EAugmentValueFormat::None);
+
+    // Case 8. 동일한 카드를 반복 조회해도 게임 상태가 바뀌지 않아야 한다.
+    const TArray<FName> OriginalOffers = Growth->CurrentOffers;
+    const int32 OriginalChoices = Growth->GetPendingChoices();
+
+    for (int32 Index = 0; Index < 100; ++Index)
+    {
+        TestTrue(TEXT("Repeated card lookup must succeed"),Growth->TryGetCardData(AttackId, Card));
+
+        TestTrue(TEXT("Repeated lookup must preserve next value"),FMath::IsNearlyEqual(Card.NextValue, 1.6f));
+    }
+
+    TestTrue(TEXT("Card lookup must preserve offers"),Growth->CurrentOffers == OriginalOffers);
+
+    TestEqual(TEXT("Card lookup must preserve pending choices"),Growth->GetPendingChoices(), OriginalChoices);
+
+    TestEqual(TEXT("Card lookup must preserve augment rank"),Growth->GetAugmentRank(AttackId), 2);
+
+    TestEqual(TEXT("Card lookup must preserve currency"),Growth->GetRewardCurrency(), int64(0));
+
+    AddInfo(TEXT("[CardData] Repeated=100 | State preserved"));
+
+    // Case 9. 최대 단계에 도달한 일반 증강의 조회를 거부한다.
+    Growth->AugmentRanks.Add(AttackId, 5);
+
+    TestFalse(TEXT("Max rank card lookup must fail"),Growth->TryGetCardData(AttackId, Card));
+
+    TestTrue(TEXT("Max rank failure must clear card"),Card.Id.IsNone());
+
+    // Case 10. 선택권이 없으면 대체 보상도 조회할 수 없다.
+    Growth->PendingChoices = 0;
+
+    TestFalse(TEXT("No pending choices must reject card lookup"),Growth->TryGetCardData(CurrencyId, Card));
+
+    TestTrue(TEXT("No choices failure must clear card"),Card.Id.IsNone());
+
+    AddInfo(TEXT("[CardData] Invalid ID, max rank and no choices verified"));
+
+    return !HasAnyErrors();
+}
+
+
+
 
 #endif // WITH_DEV_AUTOMATION_TESTS

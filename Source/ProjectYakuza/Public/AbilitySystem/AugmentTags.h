@@ -21,4 +21,9 @@ namespace AugmentTags
     // 체력 재생 증강의 주기당 회복량.
     // 예: 2 = 주기마다 체력 2 회복.
     UE_DECLARE_GAMEPLAY_TAG_EXTERN(HealthRegen);
+
+    // 즉시 회복형 보상에 적용할 최종 체력 회복량.
+    // 최대 체력 비율을 실제 회복 수치로 변환한 후 전달.
+    // 예: 최대 체력 200의 30% 회복 시 60을 전달.
+    UE_DECLARE_GAMEPLAY_TAG_EXTERN(HealAmount);
 }
