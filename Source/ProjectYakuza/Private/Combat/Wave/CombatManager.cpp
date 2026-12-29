@@ -15,6 +15,9 @@ ACombatManager::ACombatManager()
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = false;
 	PrimaryActorTick.bTickEvenWhenPaused = false;
+	// MassGameplay의 PostPhysics와 FrameEnd 사이에서 동기 생성한다.
+	// PrePhysics 처리 중에는 엔티티 구성을 변경할 수 없다.
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 }
 
 void ACombatManager::BeginPlay()
@@ -326,7 +329,7 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 		--Attempts;
 		const int32 Entry = Wave.SelectEntry(FMath::FRand());
 		if (!Wave.EnemyEntries.IsValidIndex(Entry)
-			|| !EnemySpawner->TrySpawnEnemyOfClass(Wave.EnemyEntries[Entry].EnemyClass, this, Scaling)
+			|| !EnemySpawner->TrySpawnEnemy(Wave.EnemyEntries[Entry], this, Scaling).IsSet()
 			|| !IsActive() || !IsValid(EnemySpawner))
 		{
 			break;

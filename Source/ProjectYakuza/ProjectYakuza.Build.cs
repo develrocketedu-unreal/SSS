@@ -17,6 +17,7 @@ public class ProjectYakuza : ModuleRules
 			"EnhancedInput",
 			"AIModule",
 			"NavigationSystem",
+			"MassCore",
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"GameplayAbilities",
@@ -26,7 +27,7 @@ public class ProjectYakuza : ModuleRules
 			"Slate"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new[] { "MassEntity", "MassRepresentation" });
 
 		PublicIncludePaths.AddRange(new string[] {
 			"ProjectYakuza",

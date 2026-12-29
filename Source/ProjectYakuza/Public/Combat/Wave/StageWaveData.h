@@ -6,6 +6,59 @@
 #include "StageWaveData.generated.h"
 
 class AEnemyCharacter;
+class AXPOrb;
+class USkeletalMesh;
+class UAnimInstance;
+class UAnimSequenceTransformProviderData;
+
+// Actor 클래스 없이도 생성할 수 있는 일반 적의 기본값이다.
+USTRUCT(BlueprintType)
+struct PROJECTYAKUZA_API FMassEnemyDefinition
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, Category="Stats")
+	float MaxHealth = 100.f;
+
+	UPROPERTY(EditAnywhere, Category="Stats")
+	float AttackPower = 10.f;
+
+	UPROPERTY(EditAnywhere, Category="Movement")
+	float Speed = 180.f;
+
+	UPROPERTY(EditAnywhere, Category="Movement")
+	float AcceptanceRadius = 30.f;
+
+	UPROPERTY(EditAnywhere, Category="Movement")
+	float Radius = 42.f;
+
+	UPROPERTY(EditAnywhere, Category="Movement")
+	float HalfHeight = 96.f;
+
+	UPROPERTY(EditAnywhere, Category="Movement")
+	float WalkableFloorZ = 0.71f;
+
+	UPROPERTY(EditAnywhere, Category="Reward")
+	TSubclassOf<AXPOrb> OrbClass;
+
+	UPROPERTY(EditAnywhere, Category="Reward")
+	int32 XP = 0;
+
+	UPROPERTY(EditAnywhere, Category="Display")
+	TObjectPtr<USkeletalMesh> Mesh;
+
+	UPROPERTY(EditAnywhere, Category="Display")
+	TSubclassOf<UAnimInstance> AnimClass;
+
+	// 지정하면 개별 AnimBP 대신 레이어 0의 기본 시퀀스와 레이어 1의 이동 Blend Space를 사용한다.
+	UPROPERTY(EditAnywhere, Category="Display")
+	TObjectPtr<UAnimSequenceTransformProviderData> MovementProvider;
+
+	UPROPERTY(EditAnywhere, Category="Display")
+	FTransform MeshOffset;
+
+	bool IsConfigured() const;
+};
 
 USTRUCT(BlueprintType)
 struct PROJECTYAKUZA_API FEnemySpawnEntry
@@ -18,6 +71,13 @@ struct PROJECTYAKUZA_API FEnemySpawnEntry
 	// 같은 웨이브 안에서의 상대 가중치다. 0이면 선택하지 않는다.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(ClampMin="0"))
 	float SpawnWeight = 1.f;
+
+	// Mass 선택 시 EnemyClass는 복구용으로만 유지한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn")
+	bool bUseMass = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(EditCondition="bUseMass"))
+	FMassEnemyDefinition MassEnemy;
 };
 
 USTRUCT(BlueprintType)

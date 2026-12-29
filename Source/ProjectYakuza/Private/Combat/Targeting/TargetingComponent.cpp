@@ -1,6 +1,7 @@
 ﻿#include "Combat/Targeting/TargetingComponent.h"
 
 #include "Character/BaseCharacter.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Character/EnemyCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
@@ -63,7 +64,7 @@ void UTargetingComponent::StopTargeting()
 
 	TargetRefreshTimerHandle.Invalidate();
 
-	CurrentTarget.Reset();
+	CurrentTarget = {};
 
 	bTargetingActive = false;
 
@@ -73,28 +74,44 @@ void UTargetingComponent::StopTargeting()
 
 AEnemyCharacter* UTargetingComponent::GetCurrentTarget() const
 {
-	if (!CanTarget())
-	{
-		return nullptr;
-	}
-
-	AEnemyCharacter* Enemy = CurrentTarget.Get();
-
-	return IsCandidateValid(Enemy) ? Enemy : nullptr;
+	FVector Point;
+	return GetTargetLocation(Point) ? CurrentTarget.Actor.Get() : nullptr;
 }
 
-AEnemyCharacter* UTargetingComponent::GetTargetForShot()
+bool UTargetingComponent::Resolve(const FEnemyTarget& Target, FVector& Out) const
 {
-	AEnemyCharacter* Enemy = GetCurrentTarget();
-
-	if (Enemy && HasClearShot(Enemy))
+	if (Target.Entity.IsSet())
 	{
-		return Enemy;
+		const auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>();
+		if (!Mass || !Mass->Location(Target, Out))
+		{
+			return false;
+		}
+		const FVector Offset = Out - GetOwner()->GetActorLocation();
+		return !Offset.IsNearlyZero() && Offset.SizeSquared() <= FMath::Square(double(SearchRadius));
 	}
+	const auto* Enemy = Target.Actor.Get();
+	if (!IsCandidateValid(Enemy))
+	{
+		return false;
+	}
+	Out = Enemy->GetActorLocation();
+	return true;
+}
 
+bool UTargetingComponent::GetTargetLocation(FVector& Out) const
+{
+	return CanTarget() && GetWorld() && Resolve(CurrentTarget, Out);
+}
+
+bool UTargetingComponent::GetTargetForShot(FVector& Out)
+{
+	if (GetTargetLocation(Out) && HasClearShot(Out))
+	{
+		return true;
+	}
 	RefreshTarget();
-
-	return GetCurrentTarget();
+	return GetTargetLocation(Out) && HasClearShot(Out);
 }
 
 void UTargetingComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -111,7 +128,7 @@ void UTargetingComponent::RefreshTarget()
 
     if (!World || !CanTarget())
     {
-        CurrentTarget.Reset();
+        CurrentTarget = {};
 
         return;
     }
@@ -134,47 +151,42 @@ void UTargetingComponent::RefreshTarget()
         FCollisionShape::MakeSphere(SearchRadius),
         QueryParams);
 
-    AEnemyCharacter* BestTarget = nullptr;
-    double BestDistanceSquared = FMath::Square(static_cast<double>(SearchRadius));
-    AEnemyCharacter* ExistingTarget = CurrentTarget.Get();
-
-    if (IsCandidateValid(ExistingTarget) && HasClearShot(ExistingTarget))
+    const FEnemyTarget Existing = CurrentTarget;
+    FEnemyTarget Best;
+    double Limit = FMath::Square(double(SearchRadius));
+    FVector Previous;
+    if (Resolve(Existing, Previous) && HasClearShot(Previous))
     {
-        BestTarget = ExistingTarget;
-
-        const double CurrentDistanceSquared = FVector::DistSquared(Origin, ExistingTarget->GetActorLocation());
-
-        // 현재 타겟보다 충분히 가까운 적만 선택한다.
-        BestDistanceSquared = CurrentDistanceSquared * FMath::Square(static_cast<double>(TargetSwitchDistanceRatio));
+        Best = Existing;
+        Limit = FVector::DistSquared(Origin, Previous) * FMath::Square(double(TargetSwitchDistanceRatio));
     }
 
+    auto Consider = [&](const FEnemyTarget& Candidate, const FVector& Point)
+    {
+        const double Distance = FVector::DistSquared(Origin, Point);
+        if (Candidate != Existing && Distance <= Limit && !(Point - Origin).IsNearlyZero() && HasClearShot(Point))
+        {
+            Best = Candidate;
+            Limit = Distance;
+        }
+    };
     for (const FOverlapResult& Overlap : Overlaps)
     {
-        AEnemyCharacter* Enemy = Cast<AEnemyCharacter>(Overlap.GetActor());
-
-        if (!IsCandidateValid(Enemy) || Enemy == ExistingTarget)
+        auto* Enemy = Cast<AEnemyCharacter>(Overlap.GetActor());
+        if (IsCandidateValid(Enemy))
         {
-            continue;
+            Consider({Enemy, nullptr, {}}, Enemy->GetActorLocation());
         }
-
-        const double DistanceSquared = FVector::DistSquared(Origin, Enemy->GetActorLocation());
-
-        if (DistanceSquared > BestDistanceSquared)
-        {
-            continue;
-        }
-
-        if (!HasClearShot(Enemy))
-        {
-            continue;
-        }
-
-        BestTarget = Enemy;
-        BestDistanceSquared = DistanceSquared;
     }
-
-    CurrentTarget = BestTarget;
-    if (BestTarget && BestTarget != ExistingTarget)
+    if (const auto* Mass = World->GetSubsystem<UMassEnemySubsystem>())
+    {
+        Mass->Visit(Origin, Origin, SearchRadius, [&](auto Entity, const auto& Enemy)
+        {
+            Consider({nullptr, World, Entity}, Enemy.Transform.GetLocation());
+        });
+    }
+    CurrentTarget = Best;
+    if (Best.IsSet() && Best != Existing)
     {
         TargetAcquired.Broadcast();
     }
@@ -242,7 +254,7 @@ bool UTargetingComponent::IsCandidateValid(const AEnemyCharacter* Enemy) const
 	return DistanceSquared <= FMath::Square(static_cast<double>(SearchRadius));
 }
 
-bool UTargetingComponent::HasClearShot(const AEnemyCharacter* Enemy) const
+bool UTargetingComponent::HasClearShot(const FVector& Point) const
 {
 	if (!bRequireClearShot)
 	{
@@ -252,7 +264,7 @@ bool UTargetingComponent::HasClearShot(const AEnemyCharacter* Enemy) const
 	UWorld* World = GetWorld();
 	const AActor* Owner = GetOwner();
 
-	if (!World || !IsValid(Owner) || !IsValid(Enemy))
+	if (!World || !IsValid(Owner))
 	{
 		return false;
 	}
@@ -266,7 +278,7 @@ bool UTargetingComponent::HasClearShot(const AEnemyCharacter* Enemy) const
 	const bool bBlocked =
 		World->SweepTestByObjectType(
 			Owner->GetActorLocation(),
-			Enemy->GetActorLocation(),
+			Point,
 			FQuat::Identity,
 			ObjectQueryParams,
 			FCollisionShape::MakeSphere(

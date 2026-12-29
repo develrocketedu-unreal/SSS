@@ -18,6 +18,8 @@ class PROJECTYAKUZA_API AXPOrb : public AActor
 {
 	GENERATED_BODY()
 
+	friend class UMassEnemySubsystem;
+
 public:
 	AXPOrb();
 

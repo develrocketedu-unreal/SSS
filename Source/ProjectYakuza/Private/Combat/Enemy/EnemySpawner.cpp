@@ -2,7 +2,8 @@
 
 #include "Character/EnemyCharacter.h"
 #include "Combat/Wave/CombatManager.h"
-#include "Combat/Wave/EnemyStatScaling.h"
+#include "Combat/Wave/StageWaveData.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Components/SceneComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -62,7 +63,8 @@ void AEnemySpawner::ReleaseManager(ACombatManager* Manager)
 
 int32 AEnemySpawner::GetAliveEnemyCount() const
 {
-	int32 Count = 0;
+	const auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>();
+	int32 Count = Mass ? Mass->Count() : 0;
 
 	for (const TWeakObjectPtr<AEnemyCharacter>& Enemy : AliveEnemies)
 	{
@@ -78,6 +80,10 @@ int32 AEnemySpawner::GetAliveEnemyCount() const
 void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ActiveManager.Reset();
+	if (auto* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>())
+	{
+		Mass->Clear();
+	}
 	AliveEnemies.Reset();
 	
 	Super::EndPlay(EndPlayReason);
@@ -86,12 +92,20 @@ void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass,
     ACombatManager* Requester, const FEnemyStatScaling& Scaling)
 {
+    FEnemySpawnEntry Entry;
+    Entry.EnemyClass = InEnemyClass;
+    return TrySpawnEnemy(Entry, Requester, Scaling).Actor.Get();
+}
+
+FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+    const FEnemyStatScaling& Scaling)
+{
     UWorld* World = GetWorld();
     if (!World || !HasAuthority() || !IsControlledBy(Requester) || !HasActorBegunPlay() || IsActorBeingDestroyed()
-        || bSpawning || AliveEnemies.Num() >= HardMaxAliveEnemies || !HasValidLocationSettings()
-        || !IsValid(InEnemyClass.Get()) || InEnemyClass->HasAnyClassFlags(CLASS_Abstract))
+        || bSpawning || GetAliveEnemyCount() >= HardMaxAliveEnemies || !HasValidLocationSettings()
+        || !Scaling.IsValid())
     {
-        return nullptr;
+        return {};
     }
 
     // 새 적의 BeginPlay에서 다시 스폰을 요청해도 중복 생성하지 않는다.
@@ -100,42 +114,49 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
     if (!IsValid(PlayerController))
     {
-        return nullptr;
+        return {};
     }
 
     ACharacter* Player = Cast<ACharacter>(PlayerController->GetPawn());
 
     if (!IsValid(Player))
     {
-        return nullptr;
+        return {};
     }
 
     UNavigationSystemV1* NavSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
 
     if (!NavSystem)
     {
-        return nullptr;
+        return {};
     }
 
-    const AEnemyCharacter* EnemyCDO = InEnemyClass.GetDefaultObject();
-
-    if (!IsValid(EnemyCDO) || !EnemyCDO->CanApplySpawnScaling(Scaling))
+    auto* Mass = World->GetSubsystem<UMassEnemySubsystem>();
+    float CapsuleHalfHeight, CapsuleRadius, FloorZ;
+    FNavAgentProperties AgentProps;
+    if (Entry.bUseMass)
     {
-        return nullptr;
+        if (!Mass || !Entry.MassEnemy.IsConfigured())
+        {
+            return {};
+        }
+        CapsuleHalfHeight = Entry.MassEnemy.HalfHeight;
+        CapsuleRadius = Entry.MassEnemy.Radius;
+        FloorZ = Entry.MassEnemy.WalkableFloorZ;
     }
-
-    const UCapsuleComponent* EnemyCapsule = EnemyCDO->GetCapsuleComponent();
-    const UCharacterMovementComponent* EnemyMovement = EnemyCDO->GetCharacterMovement();
-
-    if (!EnemyCapsule || !EnemyMovement)
+    else
     {
-        return nullptr;
+        const auto* CDO = Entry.EnemyClass.GetDefaultObject();
+        if (!IsValid(CDO) || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract)
+            || !CDO->CanApplySpawnScaling(Scaling) || !CDO->GetCapsuleComponent() || !CDO->GetCharacterMovement())
+        {
+            return {};
+        }
+        CapsuleHalfHeight = CDO->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        CapsuleRadius = CDO->GetCapsuleComponent()->GetScaledCapsuleRadius();
+        FloorZ = CDO->GetCharacterMovement()->GetWalkableFloorZ();
+        AgentProps = CDO->GetCharacterMovement()->GetNavAgentPropertiesRef();
     }
-
-    const float CapsuleHalfHeight = EnemyCapsule->GetScaledCapsuleHalfHeight();
-    const float CapsuleRadius = EnemyCapsule->GetScaledCapsuleRadius();
-
-    FNavAgentProperties AgentProps = EnemyMovement->GetNavAgentPropertiesRef();
 
     AgentProps.AgentRadius = CapsuleRadius;
     AgentProps.AgentHeight = CapsuleHalfHeight * 2.0f;
@@ -144,7 +165,7 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
     if (!NavData)
     {
-        return nullptr;
+        return {};
     }
 
     const FVector PlayerLocation = Player->GetActorLocation();
@@ -160,7 +181,7 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
         NavProjectionExtent,
         NavData))
     {
-        return nullptr;
+        return {};
     }
 
     FActorSpawnParameters SpawnParams;
@@ -227,7 +248,7 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
             continue;
         }
 
-        if (GroundHit.ImpactNormal.Z < EnemyMovement->GetWalkableFloorZ())
+        if (GroundHit.ImpactNormal.Z < FloorZ)
         {
             continue;
         }
@@ -260,9 +281,23 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
         }
 
         // 6. 충돌하지 않는 경우에만 실제 스폰
+        if (Mass && Mass->Overlaps(SpawnLocation, CapsuleRadius, CapsuleHalfHeight))
+        {
+            continue;
+        }
+        if (Entry.bUseMass)
+        {
+            if (World->OverlapBlockingTestByChannel(SpawnLocation, FQuat::Identity, ECC_Pawn,
+                FCollisionShape::MakeCapsule(CapsuleRadius, CapsuleHalfHeight)))
+            {
+                continue;
+            }
+            return Mass->Spawn(*this, Entry.MassEnemy, Scaling, SpawnLocation, *NavData);
+        }
+
         AEnemyCharacter* Enemy =
             World->SpawnActor<AEnemyCharacter>(
-                InEnemyClass,
+                Entry.EnemyClass,
                 SpawnLocation,
                 FRotator::ZeroRotator,
                 SpawnParams);
@@ -274,14 +309,14 @@ AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter
 
         if (!IsValid(this) || !HasActorBegunPlay() || Enemy->IsDead())
         {
-            return nullptr;
+            return {};
         }
 
         AliveEnemies.Add(Enemy);
         UE_LOG(LogProjectYakuza, Verbose, TEXT("%s spawned %s, alive: %d"), *GetName(), *Enemy->GetName(), AliveEnemies.Num());
-        return Enemy;
+        return { Enemy, nullptr, {} };
     }
-    return nullptr;
+    return {};
 }
 
 int32 AEnemySpawner::RefreshAliveEnemyCount()
@@ -291,7 +326,7 @@ int32 AEnemySpawner::RefreshAliveEnemyCount()
 		{
 			return !Enemy.IsValid() || Enemy->IsDead();
 		}, EAllowShrinking::No);
-	return AliveEnemies.Num();
+	return GetAliveEnemyCount();
 }
 
 bool AEnemySpawner::IsOutsidePlayerScreen(const APlayerController* PlayerController, const FVector& Location) const

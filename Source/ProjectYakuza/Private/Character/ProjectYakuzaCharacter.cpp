@@ -137,7 +137,8 @@ AActor* AProjectYakuzaCharacter::GetCombatTarget() const
 
 bool AProjectYakuzaCharacter::IsCombatAiming() const
 {
-	return IsValid(GetCombatTarget());
+	FVector Point;
+	return TargetingComponent && TargetingComponent->GetTargetLocation(Point);
 }
 
 float AProjectYakuzaCharacter::GetCombatMoveSpeed() const
@@ -164,14 +165,13 @@ float AProjectYakuzaCharacter::GetCombatMoveDirection() const
 
 float AProjectYakuzaCharacter::GetCombatAimYawOffset() const
 {
-	const AActor* Target = GetCombatTarget();
-
-	if (!IsValid(Target))
+	FVector Point;
+	if (!TargetingComponent || !TargetingComponent->GetTargetLocation(Point))
 	{
 		return 0.0f;
 	}
 
-	const FVector Direction = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const FVector Direction = (Point - GetActorLocation()).GetSafeNormal2D();
 
 	if (Direction.IsNearlyZero())
 	{
@@ -194,16 +194,15 @@ void AProjectYakuzaCharacter::TryStartTestAutoAttack()
 
 void AProjectYakuzaCharacter::UpdateCombatRotation()
 {
-	const AActor* Target = GetCombatTarget();
-
-	if (!IsValid(Target))
+	FVector Point;
+	if (!TargetingComponent || !TargetingComponent->GetTargetLocation(Point))
 	{
 		RestoreMovementRotation();
 
 		return;
 	}
 
-	const FVector AimDirection = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const FVector AimDirection = (Point - GetActorLocation()).GetSafeNormal2D();
 
 	if (AimDirection.IsNearlyZero())
 	{

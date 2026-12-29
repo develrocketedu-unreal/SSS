@@ -12,6 +12,7 @@
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Character/EnemyCharacter.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
 #include "GameplayEffect.h"
 #include "GameplayEffectTypes.h"
 #include "ProjectYakuza.h"
@@ -75,6 +76,23 @@ void UProjectileSubsystem::Tick(float DeltaTime)
 			FCollisionShape::MakeSphere(Projectile.CollisionRadius),
 			QueryParams);
 		
+		// Give coincident world hits priority, including walls at the end of the segment.
+		if (auto* Mass = World->GetSubsystem<UMassEnemySubsystem>())
+		{
+			const auto Entity = Mass->Sweep(Start, End, Projectile.CollisionRadius, bHit ? HitResult.Time : 2.);
+			if (Entity.IsSet())
+			{
+				const auto HitProjectile = Projectile;
+				ActiveProjectiles.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+				const auto* Source = Cast<IAbilitySystemInterface>(SourceActor);
+				if (Source && IsValid(Source->GetAbilitySystemComponent()) && HitProjectile.DamageEffectClass.IsValid())
+				{
+					Mass->Damage(Entity, HitProjectile.Damage);
+				}
+				continue;
+			}
+		}
+
 		if (bHit)
 		{
 #if ENABLE_DRAW_DEBUG

@@ -249,15 +249,14 @@ bool UGA_BasicFire::CalculateAimDirection(FVector& OutPosition, FVector& OutDire
 		return false;
 	}
 
-	AEnemyCharacter* Target = Targeting->GetTargetForShot();
-
-	if (!IsValid(Target))
+	FVector Point;
+	if (!Targeting->GetTargetForShot(Point))
 	{
 		return false;
 	}
 
 	OutPosition = AvatarActor->GetActorLocation();
-	OutDirection = (Target->GetActorLocation() - OutPosition).GetSafeNormal();
+	OutDirection = (Point - OutPosition).GetSafeNormal();
 
 	return !OutDirection.IsNearlyZero() && !OutDirection.ContainsNaN();
 }

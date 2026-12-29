@@ -3,12 +3,14 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Templates/SubclassOf.h"
+#include "Combat/Enemy/EnemyTarget.h"
 #include "EnemySpawner.generated.h"
 
 class AEnemyCharacter;
 class ACombatManager;
 class APlayerController;
 struct FEnemyStatScaling;
+struct FEnemySpawnEntry;
 
 UCLASS(Blueprintable)
 class PROJECTYAKUZA_API AEnemySpawner : public AActor
@@ -22,6 +24,8 @@ public:
 
 	// 사망하거나 제거된 적을 목록에서 정리하고 생존 수를 반환한다.
 	int32 RefreshAliveEnemyCount();
+	FEnemyTarget TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+		const FEnemyStatScaling& Scaling);
 	bool ClaimForManager(ACombatManager* Manager);
 	void ReleaseManager(ACombatManager* Manager);
 	bool IsControlledBy(const ACombatManager* Manager) const;

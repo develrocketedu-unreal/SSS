@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Combat/Enemy/EnemyTarget.h"
 #include "TargetingComponent.generated.h"
 
 class AEnemyCharacter;
@@ -22,7 +23,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Targeting")
 	AEnemyCharacter* GetCurrentTarget() const;
 
-	AEnemyCharacter* GetTargetForShot();
+	// Actor getters return null for Mass. Position is shared by both paths.
+	bool GetTargetLocation(FVector& Out) const;
+	bool GetTargetForShot(FVector& Out);
 
 	// 첫 조준 또는 대상 교체가 확정되면 발사 전에 동기적으로 알린다.
 	DECLARE_EVENT(UTargetingComponent, FOnTargetAcquired)
@@ -36,7 +39,8 @@ public:
 
 	bool CanTarget() const;
 	bool IsCandidateValid(const AEnemyCharacter* Enemy) const;
-	bool HasClearShot(const AEnemyCharacter* Enemy) const;
+	bool Resolve(const FEnemyTarget& Target, FVector& Out) const;
+	bool HasClearShot(const FVector& Point) const;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Targeting", meta = (ClampMin = "0.05", Units = "s"))
 	float TargetRefreshInterval = 0.1f;
@@ -44,7 +48,7 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Targeting", meta = (ClampMin = "0.1", ClampMax = "1.0"))
 	float TargetSwitchDistanceRatio = 0.8f;
 
-	TWeakObjectPtr<AEnemyCharacter> CurrentTarget;
+	FEnemyTarget CurrentTarget;
 	FTimerHandle TargetRefreshTimerHandle;
 
 	float SearchRadius = 0.0f;

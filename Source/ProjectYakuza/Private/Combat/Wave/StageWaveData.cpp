@@ -3,6 +3,32 @@
 #include "Character/EnemyCharacter.h"
 #include "Combat/Enemy/EnemySpawner.h"
 
+#include "Growth/XPOrb.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequenceTransformProviderData.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/BlendSpace.h"
+
+bool FMassEnemyDefinition::IsConfigured() const
+{
+	if (MovementProvider && (MovementProvider->GetSkinnedAsset() != Mesh.Get()
+		|| MovementProvider->GetNumLayers() < 2
+		|| MovementProvider->GetSequences().IsEmpty() || !MovementProvider->GetSequences()[0].Sequence
+		|| MovementProvider->GetBlendSpaces().IsEmpty() || !MovementProvider->GetBlendSpaces()[0].BlendSpace))
+	{
+		return false;
+	}
+	return IsValid(Mesh) && MeshOffset.IsValid()
+		&& FMath::IsFinite(MaxHealth) && MaxHealth > 0
+		&& FMath::IsFinite(AttackPower) && AttackPower >= 0
+		&& FMath::IsFinite(Speed) && Speed > 0
+		&& FMath::IsFinite(AcceptanceRadius) && AcceptanceRadius >= 0
+		&& FMath::IsFinite(Radius) && Radius > 0
+		&& FMath::IsFinite(HalfHeight) && HalfHeight >= Radius
+		&& FMath::IsWithinInclusive(WalkableFloorZ, 0.f, 1.f)
+		&& (OrbClass ? XP > 0 && !OrbClass->HasAnyClassFlags(CLASS_Abstract) : XP == 0);
+}
+
 int32 FWaveDefinition::SelectEntry(double Roll) const
 {
 	double Total = 0.0;
@@ -75,9 +101,10 @@ FString UStageWaveData::GetValidationError() const
 		{
 			const FEnemySpawnEntry& Entry = Wave.EnemyEntries[EntryIndex];
 			if (!FMath::IsFinite(Entry.SpawnWeight) || Entry.SpawnWeight < 0.f
-				|| (Entry.SpawnWeight > 0.f && (!IsValid(Entry.EnemyClass.Get()) || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract))))
+				|| (Entry.SpawnWeight > 0.f && (Entry.bUseMass ? !Entry.MassEnemy.IsConfigured()
+					: !IsValid(Entry.EnemyClass.Get()) || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract))))
 			{
-				return FString::Printf(TEXT("Waves[%d].EnemyEntries[%d] invalid SpawnWeight or EnemyClass"), Index, EntryIndex);
+				return FString::Printf(TEXT("Waves[%d].EnemyEntries[%d] invalid SpawnWeight or enemy definition"), Index, EntryIndex);
 			}
 			bHasCandidate |= Entry.SpawnWeight > 0.f;
 		}
