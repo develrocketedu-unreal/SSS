@@ -28,7 +28,7 @@ public class ProjectYakuza : ModuleRules
 			"Slate"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new[] { "MassEntity", "MassRepresentation" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore", "MassEntity", "MassRepresentation" });
 
 		PublicIncludePaths.AddRange(new string[] {
 			"ProjectYakuza",

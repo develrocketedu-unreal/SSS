@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Growth/AugmentTypes.h"
+#include "Growth/UI/AugmentCardData.h"
+#include "ActiveGameplayEffectHandle.h"
 #include "GrowthComponent.generated.h"
 
 class UDataTable;
@@ -39,13 +41,25 @@ public:
 	int32 GetRequiredXP() const;
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetLevel() const {return Level;}
+	int32 GetLevel() const { return Level; }
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetXP() const {return XP;}
+	int32 GetXP() const { return XP; }
 
 	UFUNCTION(BlueprintPure, Category = "Growth")
-	int32 GetPendingChoices() const {return PendingChoices;}
+	int32 GetPendingChoices() const { return PendingChoices; }
+
+	/**
+	 * 이번 게임에서 대체 보상으로 획득한 재화를 반환한다.
+	 * 결과 정산 시스템은 캐릭터가 제거되기 전에 이 값을 조회한다.
+	 *
+	 * @return 현재 누적된 대체 보상 재화
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Reward")
+	int64 GetRewardCurrency() const
+	{
+		return RewardCurrency;
+	}
 
 	/**
 	 * 지정된 레벨의 등급별 가중치를 기반으로 증강 등급을 추첨한다.
@@ -58,6 +72,42 @@ public:
 	bool TryRollGrade(int32 InLevel, EAugmentGrade& OutGrade);
 
 	/**
+	* 현재 선택 가능한 증강 후보를 요청한다.
+	*
+	* 기존 후보가 존재하면 동일한 후보를 반환한다.
+	* 후보가 없는 경우에만 새로 추첨한다.
+	*
+	* @param OutOffers 플레이어에게 제시할 증강 ID 목록
+	* @return 유효한 후보 3개를 확보하면 true
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
+	bool TryGetOffers(TArray<FName>& OutOffers);
+
+	/**
+	* 지정된 증강을 현재 선택할 수 있는지 검사한다.
+	*
+	* 선택권 보유 여부, 현재 후보 포함 여부,
+	* 데이터 유효성 및 최대 강화 단계를 확인한다.
+	*
+	* @param AugmentId 선택하려는 증강의 RowName
+	* @return 선택 가능한 증강이면 true
+	*/
+	UFUNCTION(BlueprintPure, Category = "Growth|Augment")
+	bool CanSelectAugment(FName AugmentId) const;
+
+	/**
+	* 현재 제시된 증강 중 하나를 선택한다.
+	*
+	* 효과 적용이 성공한 경우에만 강화 단계를 갱신하고
+	* 증강 선택권을 1회 소모한다.
+	*
+	* @param AugmentId 선택한 증강의 RowName
+	* @return 증강 선택 및 효과 적용 성공 여부
+	*/
+	UFUNCTION(BlueprintCallable, Category = "Growth|Augment")
+	bool TrySelectAugment(FName AugmentId);
+
+	/**
 	 * 현재 보유한 증강의 강화 단계를 반환한다.
 	 *
 	 * @param AugmentId DT_Augment의 RowName
@@ -65,6 +115,19 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "Growth|Augment")
 	int32 GetAugmentRank(FName AugmentId) const;
+
+	/**
+	 * 현재 선택 후보의 카드 표시 데이터를 생성한다.
+	 *
+	 * 증강의 정적 정보와 현재 보유 단계, 다음 단계의 효과 수치를 조회한다.
+	 * 후보 목록, 선택권 및 보유 상태는 변경하지 않는다.
+	 *
+	 * @param AugmentId 현재 선택 후보의 데이터테이블 RowName
+	 * @param OutCardData 생성된 카드 표시 데이터
+	 * @return 카드 정보를 정상적으로 생성했으면 true
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "Growth|Augment")
+	bool TryGetCardData(FName AugmentId, FAugmentCardData& OutCardData) const;
 
 	/**
 	 * 현재 레벨과 보유 증강을 기준으로
@@ -88,12 +151,34 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	// 증강 추첨 무결성 테스트.
-	// 실제 데이터테이블 및 플레이어 상태 설정을 허용한다.
+	// 실제 데이터테이블 및 플레이어 상태 설정을 허용
 	friend class FAugmentUniqueCandidatesTest;
 
 	// 증강 후보 부족 예외 테스트.
-	// 테스트 전용 데이터테이블 설정을 허용한다.
+	// 테스트 전용 데이터테이블 설정을 허용
 	friend class FAugmentInsufficientPoolTest;
+
+	// 증강 후보 보관 및 재추첨 방지 검증.
+	// 선택권, 후보 목록 및 난수 상태 확인을 허용
+	friend class FAugmentOfferPersistenceTest;
+
+	// 증강 선택 유효성 검증.
+	// 보유 강화 단계 및 선택 후보 상태 설정을 허용
+	friend class FAugmentSelectionValidationTest;
+
+	// 일반 증강과 대체 보상의 후보 구성 검증.
+	// 테스트 전용 데이터 및 선택권 설정을 허용한다.
+	friend class FAugmentFallbackOffersTest;
+
+	// 등급 가중치가 0인 경우의 대체 보상 처리 검증.
+	friend class FAugmentZeroWeightFallbackTest;
+
+	// 재화 지급 및 정수 오버플로 경계값 검증.
+	friend class FAugmentCurrencyRewardTest;
+
+	// 증강 카드 표시 데이터와 조회 과정의 상태 보존 검증.
+	friend class FAugmentCardDataTest;
+
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -113,6 +198,20 @@ private:
 	// 예: AttackSpeed → 2 (급속 재장전 II)
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
+
+	// 현재 플레이어에게 제시된 증강 후보 목록.
+	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
+	TArray<FName> CurrentOffers;
+
+	// 현재 적용 중인 패시브 증강의 GameplayEffect 핸들.
+	// Key는 DT_Augment의 RowName.
+	// 동일 증강 재획득 시 기존 효과의 수치를 갱신하는 데 사용
+	UPROPERTY(Transient)
+	TMap<FName, FActiveGameplayEffectHandle> ActiveEffects;
+
+	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
+	bool bSelectingAugment = false;
 
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 Level = 1;
@@ -134,22 +233,97 @@ private:
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth")
 	int32 PendingChoices = 0;
 
+	// 이번 게임에서 대체 보상으로 획득한 정산 예정 재화.
+	// 게임 종료 시 결과 정산 시스템에서 조회하여 영구 재화에 반영한다.
+	// 캐릭터의 일반 능력치 및 영구 프로필 잔액과 분리하여 관리한다.
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Reward")
+	int64 RewardCurrency = 0;
+
 	/**
 	 * 일반 증강 추첨 후보에 포함할 수 있는지 판정한다.
 	 *
 	 * 일반 추첨 대상 여부, 등장 가중치,
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
-	bool CanOfferAugment(FName AugmentId,const FAugmentRow& Row) const;
+	bool CanOfferAugment(FName AugmentId, const FAugmentRow& Row) const;
 
 	/**
-	 * 추첨 가능한 등급만 대상으로 가중치 추첨을 수행한다.
+	* 대체 보상 후보로 사용할 수 있는지 검사한다.
+	*
+	* 일반 증강과 달리 최대 강화 단계에 따른
+	* 획득 제한을 적용하지 않는다.
+	*
+	* @param AugmentId 검사할 증강 ID
+	* @param Row 증강 정의 데이터
+	* @return 대체 보상 후보로 사용 가능하면 true
+	*/
+	bool CanOfferFallback(FName AugmentId, const FAugmentRow& Row) const;
+
+	/**
+	 * 부족한 선택지를 대체 보상으로 보충한다.
 	 *
-	 * @param InLevel 등급 확률을 계산할 플레이어 레벨
-	 * @param AvailableGrades 현재 후보가 존재하는 등급 목록
-	 * @param OutGrade 추첨된 등급
+	 * 기존 일반 증강 추첨 결과를 유지하고
+	 * 부족한 개수만큼 대체 보상을 중복 없이 추첨한다.
+	 *
+	 * @param InOutOffers 현재까지 추첨된 증강 목록
+	 * @param Fallbacks 사용 가능한 대체 보상 후보 목록
+	 * @return 최종 선택지 구성이 완료되면 true
 	 */
-	bool RollGrade(int32 InLevel,const TSet<EAugmentGrade>& AvailableGrades,EAugmentGrade& OutGrade);
+	bool FillFallbacks(TArray<FName>& InOutOffers, TArray<FName>& Fallbacks);
+
+	/**
+	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
+	*
+	* 최초 획득 시 새로운 GameplayEffect를 적용하고,
+	* 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
+	*
+	* @param AugmentId 증강의 RowName
+	 * @param Row 증강 정의 데이터
+	 * @param NewRank 적용할 강화 단계
+	* @return 효과 적용 또는 갱신 성공 여부
+	*/
+	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
+
+	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
+	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.
+	bool ApplyReward(FName AugmentId, const FAugmentRow& Row);
+
+	/**
+	 * 재화 보상의 지급량을 검사하고 이번 게임의 획득 재화에 누적한다.
+	 *
+	 * @param AugmentId 선택한 보상의 식별자
+	 * @param Magnitude CurveTable에서 조회한 재화 지급량
+	 * @return 재화 누적 성공 여부
+	 */
+	bool ApplyCurrencyReward(FName AugmentId, float Magnitude);
+
+	/**
+	 * 내부 등급 추첨 결과.
+	 *
+	 * 정상적인 후보 소진과 데이터 오류를 구분하여
+	 * 대체 보상 보충 여부를 결정한다.
+	 */
+	enum class EGradeRollResult : uint8
+	{
+		// 정상적으로 등급 추첨에 성공했다.
+		Success,
+
+		// 현재 남은 등급의 등장 가중치가 모두 0이다.
+		NoWeight,
+
+		// 커브 누락, 잘못된 입력 또는 유효하지 않은 가중치.
+		InvalidData
+	};
+
+	/**
+	 * 현재 추첨 가능한 등급을 대상으로 가중치 추첨을 수행한다.
+	 *
+	 * @param InLevel 현재 플레이어 레벨
+	 * @param AvailableGrades 일반 후보가 존재하는 등급 목록
+	 * @param OutGrade 추첨에 성공한 등급
+	 * @return 등급 추첨 결과
+	 */
+	EGradeRollResult RollGrade(int32 InLevel,const TSet<EAugmentGrade>& AvailableGrades,EAugmentGrade& OutGrade);
 
 	// 레벨업 1회당 제공하는 증강 후보 개수.
 	static constexpr int32 OfferCount = 3;
