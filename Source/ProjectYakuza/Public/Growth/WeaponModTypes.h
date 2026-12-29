@@ -5,6 +5,8 @@
 #include "ScalableFloat.h"
 #include "WeaponModTypes.generated.h"
 
+struct FProjectileSpawnParams;
+
 /**
  * 플레이어가 보유한 무기 개조 증강의 최종 계산 결과.
  *
@@ -64,6 +66,22 @@ struct PROJECTYAKUZA_API FWeaponMods
 	 * @return 모든 수치의 결합 성공 여부
 	 */
 	bool TryCombine(const FWeaponMods& Other);
+
+	/**
+	 * 기본 투사체 발사 데이터에 현재 무기 개조 수치를 적용한다.
+	 *
+	 * 피해량, 탄속, 사거리 및 충돌 반경 배율을 반영한다.
+	 * 탄속과 사거리 효과가 독립적으로 동작하도록
+	 * 최종 이동 거리를 기준으로 투사체 수명을 다시 계산한다.
+	 *
+	 * 발사 위치, 방향, 발사 주체 및 GameplayEffect 설정은 유지한다.
+	 * 계산에 실패하면 기존 출력 데이터를 변경하지 않는다.
+	 *
+	 * @param BaseParams 무기 개조 적용 전 기본 발사 데이터
+	 * @param OutParams 무기 개조 적용이 완료된 발사 데이터
+	 * @return 투사체 수치 계산 성공 여부
+	 */
+	bool TryApplyToProjectile(const FProjectileSpawnParams& BaseParams, FProjectileSpawnParams& OutParams) const;
 };
 
 /**

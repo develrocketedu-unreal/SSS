@@ -1,4 +1,5 @@
 ﻿#include "Growth/WeaponModTypes.h"
+#include "Combat/Projectile/ProjectileTypes.h"
 #include "Curves/RealCurve.h"
 
 #if WITH_EDITOR
@@ -354,6 +355,80 @@ bool FWeaponMods::TryCombine(const FWeaponMods& Other)
 
 	// 모든 결합 및 검증에 성공한 경우에만 결과를 반영한다.
 	*this = Result;
+
+	return true;
+}
+
+bool FWeaponMods::TryApplyToProjectile(const FProjectileSpawnParams& BaseParams, FProjectileSpawnParams& OutParams) const
+{
+	// 기존 무기 개조 수치 검증 규칙을 재사용한다.
+	// 기본 발사 수치와 개조 배율은 모두 0보다 큰 유한한 값이어야 한다.
+	const auto IsPositiveValue = [](float Value)
+	{
+		return IsValidWeaponValue(Value, EWeaponValueRule::PositiveMultiplier);
+	};
+
+	// 기본 투사체 발사 수치의 유효성을 확인한다.
+	if (!IsPositiveValue(BaseParams.Damage) || !IsPositiveValue(BaseParams.Speed)
+		|| !IsPositiveValue(BaseParams.LifeTime) || !IsPositiveValue(BaseParams.CollisionRadius))
+	{
+		return false;
+	}
+
+	// 현재 무기 개조 배율의 유효성을 확인한다.
+	if (!IsPositiveValue(DamageMultiplier) || !IsPositiveValue(SpeedMultiplier)
+		|| !IsPositiveValue(RangeMultiplier) || !IsPositiveValue(RadiusMultiplier))
+	{
+		return false;
+	}
+
+	// 발사 주체, 위치, 방향 및 GameplayEffect 설정을 유지한다.
+	// 계산 도중 실패하더라도 기존 출력값이 변경되지 않도록
+	// 원본 발사 데이터를 복사하여 임시 결과를 구성한다.
+	FProjectileSpawnParams Result = BaseParams;
+
+	// 피해량, 탄속 및 충돌 반경에 각각의 개조 배율을 적용한다.
+	Result.Damage = BaseParams.Damage * DamageMultiplier;
+	Result.Speed = BaseParams.Speed * SpeedMultiplier;
+	Result.CollisionRadius = BaseParams.CollisionRadius * RadiusMultiplier;
+
+	// 곱연산 결과가 무한대 또는 0이 되는 경우를 차단한다.
+	if (!IsPositiveValue(Result.Damage) || !IsPositiveValue(Result.Speed) || !IsPositiveValue(Result.CollisionRadius))
+	{
+		return false;
+	}
+
+	// 개조 적용 전 기본 투사체의 최대 이동 거리를 계산한다.
+	const float BaseRange = BaseParams.Speed * BaseParams.LifeTime;
+
+	if (!IsPositiveValue(BaseRange))
+	{
+		return false;
+	}
+
+	// 탄속 배율과 독립적으로 사거리 배율을 적용한다.
+	const float FinalRange = BaseRange * RangeMultiplier;
+
+	if (!IsPositiveValue(FinalRange))
+	{
+		return false;
+	}
+
+	// 탄속과 사거리 배율이 동일하면 기존 수명을 유지한다.
+	// 기본 상태에서 불필요한 부동소수점 연산 오차를 방지한다.
+	if (SpeedMultiplier != RangeMultiplier)
+	{
+		Result.LifeTime = FinalRange / Result.Speed;
+	}
+
+	// 최종 수명이 유효하지 않으면 발사 데이터를 적용하지 않는다.
+	if (!IsPositiveValue(Result.LifeTime))
+	{
+		return false;
+	}
+
+	// 모든 발사 수치가 정상적으로 계산된 경우에만 결과를 전달한다.
+	OutParams = Result;
 
 	return true;
 }

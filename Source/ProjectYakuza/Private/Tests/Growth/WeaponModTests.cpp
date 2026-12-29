@@ -3,6 +3,9 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/DataValidation.h"
 #include "Growth/WeaponModTypes.h"
+#include "Combat/Projectile/ProjectileTypes.h"
+#include "GameplayEffect.h"
+#include "GameFramework/Actor.h"
 #include "Engine/CurveTable.h"
 #include "Curves/RichCurve.h"
 #include "UObject/StrongObjectPtr.h"
@@ -88,6 +91,97 @@ namespace WeaponModTest
 
 		// 실패 시에는 미세한 수치 변경도 허용하지 않는다.
 		const bool bPreserved = VerifyMods(Test, CaseName, Result, Original, 0.0f);
+
+		return bRejected && bPreserved;
+	}
+
+	/**
+	 * 투사체 발사 수치 계산에 사용할 기본 데이터를 생성한다.
+	 *
+	 * 실제 기본 공격 설정을 변경하지 않고
+	 * 각 테스트에서 동일한 기준 데이터를 사용한다.
+	 */
+	static FProjectileSpawnParams MakeProjectileParams()
+	{
+		FProjectileSpawnParams Params;
+
+		// 발사 위치와 방향이 무기 개조 과정에서
+		// 의도치 않게 변경되는지 확인하기 위한 값이다.
+		Params.Position = FVector(100.0, 200.0, 50.0);
+		Params.Direction = FVector::ForwardVector;
+
+		// 현재 기본 공격의 C++ 기본 수치를 기준으로 설정한다.
+		Params.Speed = 1800.0f;
+		Params.LifeTime = 2.0f;
+		Params.CollisionRadius = 8.0f;
+		Params.Damage = 20.0f;
+
+		// 실제 월드를 생성하지 않고 참조 보존 여부만 검증한다.
+		// 발사 주체로 사용할 테스트용 기본 객체이다.
+		Params.SourceActor = GetMutableDefault<AActor>();
+
+		// GameplayEffect 클래스 참조가 유지되는지 검증한다.
+		Params.DamageEffectClass = UGameplayEffect::StaticClass();
+
+		return Params;
+	}
+
+	/**
+	 * 투사체 발사 데이터의 모든 필드를 비교한다.
+	 *
+	 * 수치뿐만 아니라 발사 주체, 위치, 방향 및
+	 * GameplayEffect 클래스 참조의 유지 여부도 확인한다.
+	 */
+	static bool VerifyProjectileParams(FAutomationTestBase& Test, const TCHAR* CaseName,
+		const FProjectileSpawnParams& Actual, const FProjectileSpawnParams& Expected)
+	{
+		bool bPassed = true;
+
+		const FString Label(CaseName);
+
+		// 무기 개조와 무관한 발사 정보를 검증한다.
+		bPassed &= Test.TestTrue(Label + TEXT(" - 발사 주체"), Actual.SourceActor == Expected.SourceActor);
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 발사 위치"), Actual.Position == Expected.Position);
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - 발사 방향"), Actual.Direction == Expected.Direction);
+
+		bPassed &= Test.TestTrue(Label + TEXT(" - GameplayEffect 클래스"), Actual.DamageEffectClass == Expected.DamageEffectClass);
+
+		// 투사체의 실제 발사 수치를 검증한다.
+		bPassed &= Test.TestEqual(Label + TEXT(" - 탄속"), Actual.Speed, Expected.Speed);
+
+		bPassed &= Test.TestEqual(Label + TEXT(" - 투사체 수명"), Actual.LifeTime, Expected.LifeTime);
+
+		bPassed &= Test.TestEqual(Label + TEXT(" - 충돌 반경"), Actual.CollisionRadius, Expected.CollisionRadius);
+
+		bPassed &= Test.TestEqual(Label + TEXT(" - 피해량"), Actual.Damage, Expected.Damage);
+
+		return bPassed;
+	}
+
+	/**
+	 * 잘못된 투사체 발사 수치의 계산을 차단하고
+	 * 실패 시 기존 출력 데이터가 보존되는지 확인한다.
+	 */
+	static bool VerifyProjectileFailure(FAutomationTestBase& Test, const TCHAR* CaseName, const FWeaponMods& Mods,
+		const FProjectileSpawnParams& BaseParams)
+	{
+		// 기본 발사 수치와 구분되는 기존 출력 데이터를 준비한다.
+		FProjectileSpawnParams Original = MakeProjectileParams();
+
+		Original.Speed = 777.0f;
+		Original.LifeTime = 3.0f;
+		Original.Damage = 55.0f;
+		Original.CollisionRadius = 12.0f;
+
+		FProjectileSpawnParams Result = Original;
+
+		const bool bRejected = Test.TestFalse(FString::Printf(TEXT("%s - 계산 차단"), CaseName),
+			Mods.TryApplyToProjectile(BaseParams, Result));
+
+		// 계산에 실패하면 출력 데이터 전체가 유지되어야 한다.
+		const bool bPreserved = VerifyProjectileParams(Test, CaseName, Result, Original);
 
 		return bRejected && bPreserved;
 	}
@@ -1083,6 +1177,358 @@ bool FWeaponModCombineFailureTest::RunTest(const FString& Parameters)
 
 	AddInfo(FString::Printf(TEXT("[WeaponModCombineFailure] Cases=%d | Passed=%s"),
 		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 무기 개조가 없는 기본 발사 데이터와
+ * 무기 개조 배율이 반영된 최종 발사 수치를 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectileApplyTest, "ProjectYakuza.Growth.WeaponMod.ProjectileApply",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModProjectileApplyTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	const FProjectileSpawnParams Base = WeaponModTest::MakeProjectileParams();
+
+	FProjectileSpawnParams Result;
+	FWeaponMods Mods;
+
+	// 1. 무기 개조가 없는 경우 기존 발사 데이터를 유지해야 한다.
+	if (!TestTrue(TEXT("기본 투사체 수치 계산 성공"), Mods.TryApplyToProjectile(Base, Result)))
+	{
+		return false;
+	}
+
+	bPassed &= WeaponModTest::VerifyProjectileParams(*this, TEXT("기본 발사 데이터 유지"), Result, Base);
+
+	// 2. 서로 다른 무기 개조 배율을 적용한다.
+	Mods.DamageMultiplier = 1.5f;
+	Mods.SpeedMultiplier = 2.0f;
+	Mods.RangeMultiplier = 0.5f;
+	Mods.RadiusMultiplier = 1.5f;
+
+	if (!TestTrue(TEXT("무기 개조 적용 성공"), Mods.TryApplyToProjectile(Base, Result)))
+	{
+		return false;
+	}
+
+	// 실제 계산 함수와 독립적으로 예상 결과를 지정한다.
+	FProjectileSpawnParams Expected = Base;
+
+	Expected.Damage = 30.0f;
+	Expected.Speed = 3600.0f;
+	Expected.LifeTime = 0.5f;
+	Expected.CollisionRadius = 12.0f;
+
+	bPassed &= WeaponModTest::VerifyProjectileParams(*this, TEXT("무기 개조 최종 결과"), Result, Expected);
+
+	// 실제 이동 거리도 의도한 사거리와 일치해야 한다.
+	bPassed &= TestEqual(TEXT("최종 투사체 사거리"), Result.Speed * Result.LifeTime,
+1800.0f);
+
+	AddInfo(FString::Printf(TEXT("[ProjectileApply] Damage=%.1f | Speed=%.1f | LifeTime=%.2f | Radius=%.1f"),
+		Result.Damage, Result.Speed, Result.LifeTime, Result.CollisionRadius));
+
+	return bPassed;
+}
+
+/**
+ * 탄속 배율과 사거리 배율이 독립적으로 적용되는지 검증한다.
+ *
+ * 탄속 변화에 의해 의도하지 않은 사거리 증가 또는
+ * 감소가 발생하지 않아야 한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectileRangeTest, "ProjectYakuza.Growth.WeaponMod.ProjectileRange",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModProjectileRangeTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	const FProjectileSpawnParams Base = WeaponModTest::MakeProjectileParams();
+
+	// 각 탄속 및 사거리 조합의 예상 결과를 검증한다.
+	const auto VerifyRange = [this, &Base, &bPassed, &CaseCount](const TCHAR* CaseName, float SpeedMultiplier,
+		float RangeMultiplier, float ExpectedSpeed, float ExpectedLifeTime, float ExpectedRange)
+	{
+		++CaseCount;
+
+		FWeaponMods Mods;
+
+		Mods.SpeedMultiplier = SpeedMultiplier;
+		Mods.RangeMultiplier = RangeMultiplier;
+
+		FProjectileSpawnParams Result;
+
+		const FString Label(CaseName);
+
+		if (!TestTrue(Label + TEXT(" - 계산 성공"), Mods.TryApplyToProjectile(Base, Result)))
+		{
+			bPassed = false;
+
+			return;
+		}
+
+		// 최종 탄속 및 수명을 각각 검증한다.
+		bPassed &= TestEqual(Label + TEXT(" - 탄속"), Result.Speed, ExpectedSpeed);
+
+		bPassed &= TestEqual(Label + TEXT(" - 수명"), Result.LifeTime, ExpectedLifeTime);
+
+		// 실제 투사체 이동 거리 계산과 동일한 방식으로 확인한다.
+		bPassed &= TestTrue(Label + TEXT(" - 사거리"),
+			FMath::IsNearlyEqual(Result.Speed * Result.LifeTime, ExpectedRange, 0.001f));
+
+		// 탄속과 사거리 변경이 다른 수치에 영향을 주면 안 된다.
+		bPassed &= TestEqual(Label + TEXT(" - 피해량 유지"), Result.Damage, Base.Damage);
+
+		bPassed &= TestEqual(Label + TEXT(" - 충돌 반경 유지"), Result.CollisionRadius, Base.CollisionRadius);
+	};
+
+	// 탄속 배율, 사거리 배율, 예상 탄속, 예상 수명, 예상 사거리
+	VerifyRange(TEXT("기본"),
+		1.0f, 1.0f, 1800.0f, 2.0f, 3600.0f);
+
+	VerifyRange(TEXT("탄속 증가"),
+		2.0f, 1.0f, 3600.0f, 1.0f, 3600.0f);
+
+	VerifyRange(TEXT("사거리 증가"),
+		1.0f, 2.0f, 1800.0f, 4.0f, 7200.0f);
+
+	VerifyRange(TEXT("탄속 및 사거리 증가"),
+		2.0f, 2.0f, 3600.0f, 2.0f, 7200.0f);
+
+	VerifyRange(TEXT("근거리 고속탄"),
+		2.0f, 0.5f, 3600.0f, 0.5f, 1800.0f);
+
+	VerifyRange(TEXT("저속 장거리탄"),
+		0.5f, 2.0f, 900.0f, 8.0f, 7200.0f);
+
+	AddInfo(FString::Printf(TEXT("[ProjectileRange] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 잘못된 기본 발사 데이터와 무기 개조 배율을 차단한다.
+ *
+ * 계산 과정에서 발생하는 오버플로 및 비정상 실수도
+ * 실제 투사체 발사 데이터에 반영되지 않아야 한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectileInvalidTest, "ProjectYakuza.Growth.WeaponMod.ProjectileInvalid",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModProjectileInvalidTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	const FProjectileSpawnParams Base = WeaponModTest::MakeProjectileParams();
+
+	// 각 실패 사례에서 계산 차단과 출력값 보존을 함께 검증한다.
+	const auto Verify = [this, &bPassed, &CaseCount](const TCHAR* CaseName,
+		const FWeaponMods& Mods, const FProjectileSpawnParams& Params)
+	{
+		bPassed &= WeaponModTest::VerifyProjectileFailure(*this, CaseName, Mods, Params);
+
+		++CaseCount;
+	};
+
+	// 1. 기본 피해량 0 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.Damage = 0.0f;
+
+		Verify(TEXT("기본 피해량 0"), FWeaponMods{}, Params);
+	}
+
+	// 2. 음수 탄속 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.Speed = -1.0f;
+
+		Verify(TEXT("기본 탄속 음수"), FWeaponMods{}, Params);
+	}
+
+	// 3. 잘못된 투사체 수명 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.LifeTime = 0.0f;
+
+		Verify(TEXT("기본 수명 0"), FWeaponMods{}, Params);
+	}
+
+	// 4. 음수 충돌 반경 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.CollisionRadius = -1.0f;
+
+		Verify(TEXT("기본 충돌 반경 음수"), FWeaponMods{}, Params);
+	}
+
+	// 5. NaN 기본 탄속 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.Speed = std::numeric_limits<float>::quiet_NaN();
+
+		Verify(TEXT("기본 탄속 NaN"), FWeaponMods{}, Params);
+	}
+
+	// 6. 피해량 배율 0 차단
+	{
+		FWeaponMods Mods;
+		Mods.DamageMultiplier = 0.0f;
+
+		Verify(TEXT("피해량 배율 0"), Mods, Base);
+	}
+
+	// 7. 음수 탄속 배율 차단
+	{
+		FWeaponMods Mods;
+		Mods.SpeedMultiplier = -1.0f;
+
+		Verify(TEXT("탄속 배율 음수"), Mods, Base);
+	}
+
+	// 8. 무한대 사거리 배율 차단
+	{
+		FWeaponMods Mods;
+		Mods.RangeMultiplier = std::numeric_limits<float>::infinity();
+
+		Verify(TEXT("사거리 배율 무한대"), Mods, Base);
+	}
+
+	// 9. NaN 충돌 반경 배율 차단
+	{
+		FWeaponMods Mods;
+		Mods.RadiusMultiplier = std::numeric_limits<float>::quiet_NaN();
+
+		Verify(TEXT("충돌 반경 배율 NaN"), Mods, Base);
+	}
+
+	// 10. 피해량 곱연산 오버플로 차단
+	{
+		FWeaponMods Mods;
+		Mods.DamageMultiplier = std::numeric_limits<float>::max();
+
+		Verify(TEXT("피해량 오버플로"), Mods, Base);
+	}
+
+	// 11. 탄속 곱연산 오버플로 차단
+	{
+		FWeaponMods Mods;
+		Mods.SpeedMultiplier = std::numeric_limits<float>::max();
+
+		Verify(TEXT("탄속 오버플로"), Mods, Base);
+	}
+
+	// 12. 기본 이동 거리 계산 오버플로 차단
+	{
+		FProjectileSpawnParams Params = Base;
+		Params.Speed = std::numeric_limits<float>::max();
+
+		Verify(TEXT("기본 사거리 오버플로"), FWeaponMods{}, Params);
+	}
+
+	// 13. 최종 이동 거리 계산 오버플로 차단
+	{
+		FWeaponMods Mods;
+		Mods.RangeMultiplier = std::numeric_limits<float>::max();
+
+		Verify(TEXT("최종 사거리 오버플로"), Mods, Base);
+	}
+
+	// 14. 지나치게 낮은 탄속으로 인한 최종 수명 오버플로 차단
+	{
+		FWeaponMods Mods;
+		Mods.SpeedMultiplier = std::numeric_limits<float>::min() * 0.25f;
+
+		Verify(TEXT("최종 수명 범위 초과"), Mods, Base);
+	}
+
+	AddInfo(FString::Printf(TEXT("[ProjectileInvalid] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 반복적인 무기 개조 계산 과정에서 원본 발사 데이터가 유지되고
+ * 이전 계산 결과가 중복 누적되지 않는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectilePreservationTest, "ProjectYakuza.Growth.WeaponMod.ProjectilePreservation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModProjectilePreservationTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	const FProjectileSpawnParams Original = WeaponModTest::MakeProjectileParams();
+
+	FProjectileSpawnParams Base = Original;
+
+	FWeaponMods Mods;
+
+	Mods.DamageMultiplier = 1.5f;
+	Mods.SpeedMultiplier = 2.0f;
+	Mods.RangeMultiplier = 0.5f;
+	Mods.RadiusMultiplier = 1.5f;
+
+	// 이후 단계에서 별도로 처리할 발사 및 관통 관련 수치이다.
+	// 현재 함수의 단일 투사체 수치 계산에 영향을 주면 안 된다.
+	Mods.ExtraProjectiles = 4;
+	Mods.SpreadAngle = 60.0f;
+	Mods.PierceCount = 2;
+
+	FProjectileSpawnParams Expected = Original;
+
+	Expected.Damage = 30.0f;
+	Expected.Speed = 3600.0f;
+	Expected.LifeTime = 0.5f;
+	Expected.CollisionRadius = 12.0f;
+
+	FProjectileSpawnParams Result;
+
+	constexpr int32 RepeatCount = 100;
+
+	// 동일한 기본 발사 데이터와 출력 객체를 사용하여 반복 계산한다.
+	for (int32 Index = 0; Index < RepeatCount; ++Index)
+	{
+		if (!TestTrue(FString::Printf(TEXT("%d회차 계산 성공"), Index + 1),
+			Mods.TryApplyToProjectile(Base, Result)))
+		{
+			return false;
+		}
+
+		// 이전 발사 결과에 배율이 다시 적용되지 않아야 한다.
+		bPassed &= WeaponModTest::VerifyProjectileParams(*this,
+			*FString::Printf(TEXT("%d회차 최종 결과"), Index + 1),Result,Expected);
+	}
+
+	// 반복 계산 이후에도 원본 데이터가 유지되어야 한다.
+	bPassed &= WeaponModTest::VerifyProjectileParams(*this, TEXT("원본 발사 데이터 보존"), Base, Original);
+
+	// 정상 계산 이후 잘못된 개조 데이터가 전달되는 상황을 구성한다.
+	const FProjectileSpawnParams BeforeFailure = Result;
+
+	FWeaponMods InvalidMods = Mods;
+
+	// 앞선 수치 계산은 성공하더라도
+	// 최종 사거리 계산 단계에서 실패하도록 설정한다.
+	InvalidMods.RangeMultiplier = std::numeric_limits<float>::max();
+
+	bPassed &= TestFalse(TEXT("비정상 사거리 계산 차단"), InvalidMods.TryApplyToProjectile(Base, Result));
+
+	// 실패한 계산이 직전 정상 결과를 덮어쓰면 안 된다.
+	bPassed &= WeaponModTest::VerifyProjectileParams(*this, TEXT("계산 실패 후 기존 출력값 보존"), Result, BeforeFailure);
+
+	AddInfo(FString::Printf(TEXT("[ProjectilePreservation] Repeats=%d | Damage=%.1f | Passed=%s"),
+		RepeatCount, Result.Damage, bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
 }
