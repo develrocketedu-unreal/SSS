@@ -8,6 +8,7 @@
 #include "Misc/DataValidation.h"
 #include "Abilities/GameplayAbility.h"
 #include "GameplayEffect.h"
+#include "Growth/WeaponModTypes.h"
 
 EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) const
 {
@@ -98,6 +99,63 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		bIsValid = false;
 	}
 
+	// 테이블 또는 행 이름 중 하나라도 지정된 경우
+	// 무기 개조 데이터를 사용하도록 설정한 것으로 판단한다.
+	// 불완전한 참조도 검증 대상에 포함한다.
+	const bool bHasWeaponMod = !WeaponMod.IsNull();
+
+	// 무기 개조 데이터는 현재 패시브 증강에서만 사용한다.
+	if (bHasWeaponMod)
+	{
+		if (Kind != EAugmentKind::Passive)
+		{
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 데이터는 패시브 증강에만 지정할 수 있습니다.")));
+
+			bIsValid = false;
+		}
+		else if (!IsValid(WeaponMod.DataTable.Get()))
+		{
+			// 행 이름만 지정하고 데이터테이블을 누락한 경우를 차단한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 데이터테이블이 지정되지 않았습니다.")));
+
+			bIsValid = false;
+		}
+		else if (WeaponMod.RowName.IsNone())
+		{
+			// 데이터테이블만 지정하고 행 이름을 누락한 경우를 차단한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 행 이름이 지정되지 않았습니다.")));
+
+			bIsValid = false;
+		}
+		else if (WeaponMod.DataTable->GetRowStruct() != FWeaponModRow::StaticStruct())
+		{
+			// 다른 종류의 데이터테이블을 잘못 참조하는 것을 방지한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: FWeaponModRow 타입의 데이터테이블이 필요합니다.")));
+
+			bIsValid = false;
+		}
+		else
+		{
+			// 실제 데이터테이블에 해당 무기 개조 행이 존재하는지 확인한다.
+			const FWeaponModRow* WeaponRow = WeaponMod.DataTable->FindRow<FWeaponModRow>(WeaponMod.RowName,
+				TEXT("FAugmentRow::IsDataValid"),false);
+
+			if (!WeaponRow)
+			{
+				Context.AddError(FText::FromString(FString::Printf
+					(TEXT("WeaponMod: 무기 개조 행 '%s'을 찾을 수 없습니다."),*WeaponMod.RowName.ToString())));
+
+				bIsValid = false;
+			}
+			else if (WeaponRow->IsDataValid(Context) == EDataValidationResult::Invalid)
+			{
+				// 기존 무기 개조 검증 함수를 재사용한다.
+				// 오류 내용은 WeaponRow의 검증 함수에서 Context에 기록한다.
+				bIsValid = false;
+			}
+		}
+	}
+
 	//GAS 연동 검증
 	//액티브 증강은 GameAbility 필요
 	if (Kind == EAugmentKind::Active && !AbilityClass)
@@ -113,11 +171,11 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		const bool bHasAbility = AbilityClass != nullptr;
 		const bool bHasEffect = EffectClass != nullptr;
 
-		// 패시브는 GameplayAbility 또는 GameplayEffect 중
-		// 하나의 적용 방식만 사용할 수 있다.
-		if (!bHasAbility && !bHasEffect)
+		// 패시브 증강에는 GA, GE 또는 무기 개조 데이터 중
+		// 최소 하나의 적용 방식이 필요하다.
+		if (!bHasAbility && !bHasEffect && !bHasWeaponMod)
 		{
-			Context.AddError(FText::FromString(TEXT("Passive: GameplayAbility 또는 GameplayEffect가 필요합니다.")));
+			Context.AddError(FText::FromString(TEXT("Passive: GameplayAbility, GameplayEffect 또는 무기 개조 데이터가 필요합니다.")));
 
 			bIsValid = false;
 		}
@@ -138,10 +196,10 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 				bIsValid = false;
 			}
 		}
-		else
+		else if (bHasEffect)
 		{
-			// 지속형 패시브에 지정된 GameplayEffect의
-			// 기본 설정을 조회하여 실제 적용 가능 여부를 검증한다.
+			// GameplayEffect가 지정된 패시브만 GE 설정을 검증한다.
+			// 순수 무기 개조 패시브는 이 검증을 수행하지 않는다.
 			const UGameplayEffect* EffectCDO = EffectClass.GetDefaultObject();
 
 			if (!IsValid(EffectCDO))

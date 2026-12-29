@@ -11,6 +11,7 @@
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
+#include "Growth/WeaponModTypes.h"
 #include "Abilities/GameplayAbility.h"
 #include "AbilitySystem/Abilities/GA_BasicFire.h"
 #include "AbilitySystemComponent.h"
@@ -64,28 +65,97 @@ namespace AugmentTest
     }
 
     /**
-     * 증강 데이터의 유효성 검사 결과와 오류 개수를 검증한다.
+     * 복합 패시브 데이터 검증에 사용할 임시 무기 개조 테이블을 생성한다.
      *
-     * 각 검사마다 독립적인 Context를 생성하여
-     * 이전 검사에서 발생한 오류가 누적되지 않도록 한다.
+     * 정상 데이터와 의도적으로 잘못된 데이터를 함께 구성하여
+     * 실제 프로젝트 에셋을 변경하지 않고 참조 관계를 검증한다.
      */
-    static bool VerifyValidation(FAutomationTestBase& Test,const TCHAR* CaseName,const FAugmentRow& Row,
-        EDataValidationResult ExpectedResult,uint32 ExpectedErrors)
+    static UDataTable* MakeWeaponModTable()
+    {
+        UDataTable* Table = NewObject<UDataTable>();
+
+        if (!IsValid(Table))
+        {
+            return nullptr;
+        }
+
+        // 실제 무기 개조 데이터테이블과 동일한 행 구조를 사용한다.
+        Table->RowStruct = FWeaponModRow::StaticStruct();
+
+        // 정상적인 병렬 총열 데이터.
+        {
+            FWeaponModRow Row;
+
+            Row.ExtraProjectiles.Value = 2.0f;
+
+            Table->AddRow(FName(TEXT("ParallelBarrels")),Row);
+        }
+
+        // 잘못된 추가 탄환 수를 가진 데이터.
+        {
+            FWeaponModRow Row;
+
+            Row.ExtraProjectiles.Value = -1.0f;
+
+            Table->AddRow(FName(TEXT("InvalidProjectiles")),Row);
+        }
+
+        // 허용 범위를 초과한 확산각을 가진 데이터.
+        {
+            FWeaponModRow Row;
+
+            Row.SpreadAngle.Value = 361.0f;
+
+            Table->AddRow(FName(TEXT("InvalidSpread")),Row);
+        }
+
+        return Table;
+    }
+
+    /**
+ * 증강 데이터의 유효성 검사 결과와 오류 개수를 검증한다.
+ *
+ * 필요한 경우 오류 메시지에 예상한 필드명이 포함되었는지도
+ * 확인하여 의도하지 않은 검증 실패를 구분한다.
+ */
+    static bool VerifyValidation(FAutomationTestBase& Test,const TCHAR* CaseName,const FAugmentRow& Row,EDataValidationResult ExpectedResult,
+        uint32 ExpectedErrors,const TCHAR* ExpectedMessage = nullptr)
     {
         FDataValidationContext Context;
 
-        // 실제 게임에서 사용하는 데이터 유효성 검사를 실행한다.
+        // 각 검증은 독립적인 Context를 사용한다.
         const EDataValidationResult Result = Row.IsDataValid(Context);
 
-        // 예상한 검증 결과와 실제 결과를 비교한다.
-        const bool bResultMatches = Test.TestTrue(FString::Printf(TEXT("%s - 유효성 검사 결과"), CaseName),
+        // 실제 검증 결과와 기대 결과를 비교한다.
+        const bool bResultMatches = Test.TestTrue(FString::Printf(TEXT("%s - 유효성 검사 결과"),CaseName),
             Result == ExpectedResult);
 
-        // 의도하지 않은 검증 오류가 추가로 발생하는지도 확인한다.
-        const bool bErrorCountMatches = Test.TestEqual(FString::Printf(TEXT("%s - 오류 개수"), CaseName),
+        // 예상하지 못한 추가 오류 발생 여부를 확인한다.
+        const bool bErrorCountMatches = Test.TestEqual(FString::Printf(TEXT("%s - 오류 개수"),CaseName),
             Context.GetNumErrors(),ExpectedErrors);
 
-        return bResultMatches && bErrorCountMatches;
+        bool bMessageMatches = true;
+
+        // 오류 메시지 검증이 필요한 테스트에서만 실행한다.
+        if (ExpectedMessage)
+        {
+            TArray<FText> Warnings;
+            TArray<FText> Errors;
+
+            // 에디터 검증 결과에서 경고와 오류를 분리한다.
+            Context.SplitIssues(Warnings, Errors);
+
+            // 특정 필드 또는 오류 원인이 실제 메시지에
+            // 포함되어 있는지 확인한다.
+            const bool bFound = Errors.ContainsByPredicate([ExpectedMessage](const FText& Error)
+                {
+                    return Error.ToString().Contains(ExpectedMessage);
+                });
+
+            bMessageMatches = Test.TestTrue(FString::Printf(TEXT("%s - 예상 오류 메시지 확인"),CaseName),bFound);
+        }
+
+        return bResultMatches && bErrorCountMatches && bMessageMatches;
     }
 
     /**
@@ -1862,6 +1932,250 @@ bool FAugmentStaleAbilityHandleTest::RunTest(
         Growth->GetAugmentRank(Id),ASC->GetActivatableAbilities().Num(),Growth->GetPendingChoices()));
 
     return !HasAnyErrors();
+}
+
+/**
+ * 무기 개조 데이터와 GameplayAbility 및 GameplayEffect의
+ * 정상적인 복합 지정과 금지된 조합을 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentWeaponModValidationTest,"ProjectYakuza.Growth.Augment.WeaponModValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentWeaponModValidationTest::RunTest(const FString& Parameters)
+{
+    bool bPassed = true;
+
+    // 테스트 중 임시 데이터테이블이 GC로 제거되지 않도록 유지한다.
+    TStrongObjectPtr<UDataTable> WeaponTable(AugmentTest::MakeWeaponModTable());
+
+    if (!TestNotNull(TEXT("무기 개조 테이블 생성"),WeaponTable.Get()))
+    {
+        return false;
+    }
+
+    // 기존 프로젝트의 정상적인 지속형 GE를 사용한다.
+    UClass* EffectClass = LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Game/Gameplay/Growth/Effects/GE_AttackSpeed_Boost.GE_AttackSpeed_Boost_C"));
+
+    // 실제 패시브 GA 제작 전까지 기존 구체 Ability를 재사용한다.
+    UClass* AbilityClass = LoadClass<UGameplayAbility>(nullptr,TEXT("/Game/Game/AbilitySystem/Abilities/GA_BasicFire_Player.GA_BasicFire_Player_C"));
+
+    if (!TestNotNull(TEXT("지속형 GE 로드"), EffectClass) || !TestNotNull(TEXT("구체 GA 로드"), AbilityClass))
+    {
+        return false;
+    }
+
+    // 모든 테스트에서 공통으로 사용할 정상 무기 개조 데이터를 구성한다.
+    FAugmentRow BaseRow = AugmentTest::MakeValidationRow();
+
+    BaseRow.WeaponMod.DataTable = WeaponTable.Get();
+    BaseRow.WeaponMod.RowName = FName(TEXT("ParallelBarrels"));
+
+    // 1. GA나 GE가 없는 순수 무기 개조를 허용한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("순수 무기 개조 허용"),Row,EDataValidationResult::Valid,0);
+    }
+
+    // 2. 지속형 GE와 무기 개조를 함께 지정할 수 있다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.EffectClass = EffectClass;
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GE 및 무기 개조 복합 지정 허용"),Row,EDataValidationResult::Valid,0);
+    }
+
+    // 3. 조건부 GA와 무기 개조를 함께 지정할 수 있다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.AbilityClass = AbilityClass;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GA 및 무기 개조 복합 지정 허용"),Row,EDataValidationResult::Valid,0);
+    }
+
+    // 4. 무기 개조가 존재하더라도 GA와 GE를
+    // 동시에 지정하는 기존 금지 규칙은 유지한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.AbilityClass = AbilityClass;
+        Row.EffectClass = EffectClass;
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("GA와 GE 및 무기 개조 동시 지정 차단"),Row,EDataValidationResult::Invalid,1,TEXT("Passive:"));
+    }
+
+    // 5. 순수 무기 개조에는 GE 전용 SetByCaller 태그를
+    // 지정할 수 없다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("순수 무기 개조의 MagnitudeTag 지정 차단"),Row,EDataValidationResult::Invalid,1,TEXT("MagnitudeTag:"));
+    }
+
+    // 6. 액티브 증강에 무기 개조 데이터를 직접 지정할 수 없다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.Kind = EAugmentKind::Active;
+        Row.AbilityClass = AbilityClass;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("액티브 증강의 무기 개조 지정 차단"),Row,EDataValidationResult::Invalid,1,TEXT("WeaponMod:"));
+    }
+
+    // 7. 대체 보상에 영구적인 무기 개조를 지정할 수 없다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.Kind = EAugmentKind::Reward;
+        Row.Source = EAugmentSource::Fallback;
+        Row.RewardType = ERewardType::Currency;
+        Row.MaxRank = 1;
+        Row.Magnitude.Value = 100.0f;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("대체 보상의 무기 개조 지정 차단"),Row,EDataValidationResult::Invalid,1,TEXT("WeaponMod:"));
+    }
+
+    // 8. 히든 진화로 획득하는 패시브도 무기 개조를 사용할 수 있다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.Source = EAugmentSource::Evolution;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("진화 전용 패시브의 무기 개조 허용"),Row,EDataValidationResult::Valid,0);
+    }
+
+    AddInfo(FString::Printf(TEXT("[WeaponModValidation] Cases=8 | Passed=%s"),bPassed ? TEXT("True") : TEXT("False")));
+
+    return bPassed;
+}
+
+/**
+ * 증강 데이터에서 참조하는 무기 개조 데이터테이블의
+ * 타입, 행 이름, 행 존재 여부 및 내부 수치를 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentWeaponModReferenceTest,"ProjectYakuza.Growth.Augment.WeaponModReference",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentWeaponModReferenceTest::RunTest(const FString& Parameters)
+{
+    bool bPassed = true;
+
+    // 정상 및 비정상 행이 등록된 무기 개조 테이블을 생성한다.
+    TStrongObjectPtr<UDataTable> WeaponTable(AugmentTest::MakeWeaponModTable());
+
+    if (!TestNotNull(TEXT("무기 개조 테이블 생성"),WeaponTable.Get()))
+    {
+        return false;
+    }
+
+    // 잘못된 RowStruct 참조를 검증하기 위한 별도 테이블.
+    TStrongObjectPtr<UDataTable> WrongTable(NewObject<UDataTable>());
+
+    if (!TestNotNull(TEXT("잘못된 타입의 테스트 테이블 생성"),WrongTable.Get()))
+    {
+        return false;
+    }
+
+    // FWeaponModRow 대신 FAugmentRow를 지정하여
+    // 잘못된 데이터테이블 참조를 재현한다.
+    WrongTable->RowStruct = FAugmentRow::StaticStruct();
+
+    const FName ValidName(TEXT("ParallelBarrels"));
+
+    FAugmentRow BaseRow = AugmentTest::MakeValidationRow();
+
+    BaseRow.WeaponMod.DataTable = WeaponTable.Get();
+    BaseRow.WeaponMod.RowName = ValidName;
+
+    // 1. 실제 존재하는 무기 개조 행을 정상적으로 참조한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("정상 무기 개조 행 참조"),
+            Row,EDataValidationResult::Valid,0);
+    }
+
+    // 2. 행 이름만 존재하고 데이터테이블이 없는 경우를 차단한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.DataTable = nullptr;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("무기 개조 테이블 누락 차단"),
+            Row,EDataValidationResult::Invalid,1,TEXT("데이터테이블이 지정되지 않았습니다"));
+    }
+
+    // 3. 테이블은 존재하지만 행 이름이 없는 경우를 차단한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.RowName = NAME_None;
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("무기 개조 행 이름 누락 차단"),
+            Row,EDataValidationResult::Invalid,1,TEXT("행 이름이 지정되지 않았습니다"));
+    }
+
+    // 4. 무기 개조용 구조체가 아닌 테이블 참조를 차단한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.DataTable = WrongTable.Get();
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("잘못된 RowStruct 차단"),
+            Row,EDataValidationResult::Invalid,1,TEXT("FWeaponModRow"));
+    }
+
+    // 5. 테이블에 존재하지 않는 행을 참조하는 경우를 차단한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.RowName = FName(TEXT("MissingWeaponMod"));
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("존재하지 않는 무기 개조 행 차단"),
+            Row,EDataValidationResult::Invalid,1,TEXT("MissingWeaponMod"));
+    }
+
+    // 6. 정상적으로 참조했더라도 하위 데이터의
+    // 추가 탄환 수가 잘못된 경우 오류를 전달해야 한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.RowName = FName(TEXT("InvalidProjectiles"));
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("하위 무기 데이터의 잘못된 탄환 수 검출"),
+            Row,EDataValidationResult::Invalid,1,TEXT("ExtraProjectiles:"));
+    }
+
+    // 7. 하위 무기 데이터의 확산각 오류도 전달해야 한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod.RowName = FName(TEXT("InvalidSpread"));
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("하위 무기 데이터의 잘못된 확산각 검출"),
+            Row,EDataValidationResult::Invalid,1,TEXT("SpreadAngle:"));
+    }
+
+    // 8. 무기 개조 연결이 없는 순수 패시브에
+    // GA와 GE도 없다면 적용 방식 누락으로 처리한다.
+    {
+        FAugmentRow Row = BaseRow;
+
+        Row.WeaponMod = FDataTableRowHandle();
+
+        bPassed &= AugmentTest::VerifyValidation(*this,TEXT("전체 패시브 적용 방식 누락 차단"),
+            Row,EDataValidationResult::Invalid,1,TEXT("Passive:"));
+    }
+
+    AddInfo(FString::Printf(TEXT("[WeaponModReference] Cases=8 | Passed=%s"),bPassed ? TEXT("True") : TEXT("False")));
+
+    return bPassed;
 }
 
 #endif // WITH_EDITOR
