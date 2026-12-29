@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Character/ProjectYakuzaCharacter.h"
+#include "Character/YakuzaPlayerMovementComponent.h"
 #include "Character/EnemyCharacter.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Camera/CameraComponent.h"
@@ -16,7 +17,8 @@
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Combat/Targeting/TargetingComponent.h"
 
-AProjectYakuzaCharacter::AProjectYakuzaCharacter()
+AProjectYakuzaCharacter::AProjectYakuzaCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UYakuzaPlayerMovementComponent>(CharacterMovementComponentName))
 {
 	// Set size for player capsule
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
@@ -130,6 +132,7 @@ void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Super::EndPlay(EndPlayReason);
 }
 
+// 기존 BP의 Actor 조회를 유지한다. Mass까지 포함한 조준 여부는 IsCombatAiming에서 판단한다.
 AActor* AProjectYakuzaCharacter::GetCombatTarget() const
 {
 	return TargetingComponent ? TargetingComponent->GetCurrentTarget() : nullptr;
@@ -137,7 +140,8 @@ AActor* AProjectYakuzaCharacter::GetCombatTarget() const
 
 bool AProjectYakuzaCharacter::IsCombatAiming() const
 {
-	return IsValid(GetCombatTarget());
+	FVector Point;
+	return TargetingComponent && TargetingComponent->GetTargetLocation(Point);
 }
 
 float AProjectYakuzaCharacter::GetCombatMoveSpeed() const
@@ -164,14 +168,13 @@ float AProjectYakuzaCharacter::GetCombatMoveDirection() const
 
 float AProjectYakuzaCharacter::GetCombatAimYawOffset() const
 {
-	const AActor* Target = GetCombatTarget();
-
-	if (!IsValid(Target))
+	FVector Point;
+	if (!TargetingComponent || !TargetingComponent->GetTargetLocation(Point))
 	{
 		return 0.0f;
 	}
 
-	const FVector Direction = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const FVector Direction = (Point - GetActorLocation()).GetSafeNormal2D();
 
 	if (Direction.IsNearlyZero())
 	{
@@ -194,16 +197,15 @@ void AProjectYakuzaCharacter::TryStartTestAutoAttack()
 
 void AProjectYakuzaCharacter::UpdateCombatRotation()
 {
-	const AActor* Target = GetCombatTarget();
-
-	if (!IsValid(Target))
+	FVector Point;
+	if (!TargetingComponent || !TargetingComponent->GetTargetLocation(Point))
 	{
 		RestoreMovementRotation();
 
 		return;
 	}
 
-	const FVector AimDirection = (Target->GetActorLocation() - GetActorLocation()).GetSafeNormal2D();
+	const FVector AimDirection = (Point - GetActorLocation()).GetSafeNormal2D();
 
 	if (AimDirection.IsNearlyZero())
 	{

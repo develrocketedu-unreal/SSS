@@ -38,6 +38,20 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> MoveAction;
 
+	/** 우클릭을 유지하는 동안 경로 요청 사이의 최소 시간. 0이면 매 입력마다 검사한다. */
+	UPROPERTY(EditDefaultsOnly, Category="Movement|Path Following", meta=(ClampMin="0", Units="s"))
+	double MoveUpdateIntervalSeconds = 0.10;
+
+	UPROPERTY(EditDefaultsOnly, Category="Movement|Path Following", meta=(ClampMin="0", Units="cm"))
+	double MoveDestinationToleranceCm = 10.0;
+
+	/** 경로 교체 시 회전 방향을 부드럽게 바꾸는 시간 상수. 0이면 즉시 전환한다. */
+	UPROPERTY(EditDefaultsOnly, Category="Movement|Path Following", meta=(ClampMin="0", Units="s"))
+	double PathTurnSmoothingSeconds = 0.14;
+
+	UPROPERTY(EditDefaultsOnly, Category="Movement|Path Following", meta=(ClampMin="0", ClampMax="180", Units="deg"))
+	double PathTurnToleranceDegrees = 1.0;
+
 	TWeakObjectPtr<UEnhancedInputComponent> MovementInputComponent;
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> MovementInputSubsystem;
 	uint32 MovementStartBindingHandle = 0;

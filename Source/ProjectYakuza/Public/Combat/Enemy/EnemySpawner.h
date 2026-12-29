@@ -3,12 +3,15 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Templates/SubclassOf.h"
+#include "Combat/Enemy/EnemyTarget.h"
+#include "Combat/Enemy/EnemyMovementSettings.h"
 #include "EnemySpawner.generated.h"
 
 class AEnemyCharacter;
 class ACombatManager;
 class APlayerController;
 struct FEnemyStatScaling;
+struct FEnemySpawnEntry;
 
 UCLASS(Blueprintable)
 class PROJECTYAKUZA_API AEnemySpawner : public AActor
@@ -17,11 +20,16 @@ class PROJECTYAKUZA_API AEnemySpawner : public AActor
 
 public:
 	AEnemySpawner();
+	const FEnemyMovementSettings& GetMovementSettings() const { return MovementSettings; }
+	const FVector& GetNavProjectionExtent() const { return NavProjectionExtent; }
 	// 일반 적과 보스를 합산한 동시 생존 상한이다.
 	static constexpr int32 HardMaxAliveEnemies = 1000;
 
 	// 사망하거나 제거된 적을 목록에서 정리하고 생존 수를 반환한다.
 	int32 RefreshAliveEnemyCount();
+	// 일반 적은 항목별로 Actor 또는 Mass로 생성한다. 실패하면 비어 있는 대상을 반환한다.
+	FEnemyTarget TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+		const FEnemyStatScaling& Scaling);
 	bool ClaimForManager(ACombatManager* Manager);
 	void ReleaseManager(ACombatManager* Manager);
 	bool IsControlledBy(const ACombatManager* Manager) const;
@@ -56,6 +64,17 @@ private:
 	
 	UPROPERTY(EditAnywhere, Category = "Enemy Spawner|Navigation")
 	FVector NavProjectionExtent = FVector(100.0f, 100.0f, 200.0f);
+
+	UPROPERTY(EditAnywhere, Category="Enemy Spawner|Navigation", meta=(ClampMin="0.01", Units="cm"))
+	float GroundTraceHalfHeight = 100.f;
+
+	/** 투영한 NavMesh와 실제 지면의 최대 높이 차이. */
+	UPROPERTY(EditAnywhere, Category="Enemy Spawner|Navigation", meta=(ClampMin="0", Units="cm"))
+	float MaxGroundHeightDifference = 50.f;
+
+	/** 첫 Mass 스폰부터 적이 모두 제거될 때까지 공간 인덱스와 함께 유지한다. */
+	UPROPERTY(EditAnywhere, Category="Enemy Spawner")
+	FEnemyMovementSettings MovementSettings;
 
 	TWeakObjectPtr<ACombatManager> ActiveManager;
 	bool bSpawning = false;
