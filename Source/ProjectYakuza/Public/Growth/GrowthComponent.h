@@ -166,6 +166,14 @@ public:
 	FOnChoicesChanged OnChoicesChanged;
 
 private:
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+
+	// 개발용 콘솔 명령어에서 기존 증강 후보 및 선택 처리에 접근한다.
+	// Shipping 및 Test 빌드에서는 디버그 접근 권한을 제거한다.
+	friend struct FGrowthDebugCommands;
+
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 	// 증강 추첨 무결성 테스트.
 	// 실제 데이터테이블 및 플레이어 상태 설정을 허용
