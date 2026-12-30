@@ -343,24 +343,51 @@ FMassEntityHandle UMassEnemySubsystem::Sweep(const FVector& Start, const FVector
 	return Hit;
 }
 
-void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
+bool UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 {
 	auto* Enemy = Find(Entity);
-	if (!Enemy || !Active.Contains(Entity) || !FMath::IsFinite(Amount) || Amount <= 0)
+
+	// 제거된 엔티티 및 비정상적인 피해 요청을 차단한다.
+	if (!Enemy || !Active.Contains(Entity) || !FMath::IsFinite(Amount) || Amount <= 0.0f)
 	{
-		return;
-	}
-	Enemy->Health = FMath::Clamp(Enemy->Health - Amount, 0.f, Enemy->MaxHealth);
-	if (Enemy->Health > 0)
-	{
-		return;
+		return false;
 	}
 
-	// 오브의 BeginPlay에서 즉시 XP 지급과 후속 호출이 일어날 수 있어 적을 먼저 제거한다.
+	// 이미 사망했거나 체력 데이터가 유효하지 않은 경우
+	// 관통 횟수를 소비하지 않도록 실패를 반환한다.
+	if (!FMath::IsFinite(Enemy->Health) || !FMath::IsFinite(Enemy->MaxHealth) || Enemy->Health <= 0.0f || Enemy->MaxHealth <= 0.0f)
+	{
+		return false;
+	}
+
+	// 실제 체력 감소 여부를 확인하기 위해 이전 체력을 보관한다.
+	const float PreviousHealth = Enemy->Health;
+
+	// 기존 Mass 적 피해 계산 방식을 유지한다.
+	Enemy->Health = FMath::Clamp(Enemy->Health - Amount, 0.0f, Enemy->MaxHealth);
+
+	// 부동소수점 정밀도 등의 이유로 실제 체력이 감소하지 않았다면
+	// 유효한 피해로 처리하지 않는다.
+	if (Enemy->Health >= PreviousHealth)
+	{
+		return false;
+	}
+
+	// 적이 생존한 경우 피해 적용 성공을 반환한다.
+	if (Enemy->Health > 0.0f)
+	{
+		return true;
+	}
+
+	// 오브의 BeginPlay에서 즉시 XP 지급과 후속 호출이
+	// 일어날 수 있어 적을 먼저 제거한다.
 	const FVector Location = Enemy->Transform.GetLocation();
 	const int32 XP = Enemy->XP;
 	UClass* Orb = Enemy->OrbClass.Get();
+
 	Remove(Entity);
+
+	// 엔티티 제거 이후에는 Enemy 포인터에 접근하지 않는다.
 	if (Orb && XP > 0 && !GetWorld()->bIsTearingDown)
 	{
 		if (!AXPOrb::TrySpawn(GetWorld(), Orb, Location, XP))
@@ -368,6 +395,10 @@ void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 			UE_LOG(LogProjectYakuza, Warning, TEXT("Failed to spawn XP orb %s"), *Orb->GetName());
 		}
 	}
+
+	// 경험치 오브 생성 결과와 무관하게
+	// 적에게 피해를 적용하고 처치한 사실은 유지된다.
+	return true;
 }
 
 void UMassEnemySubsystem::UpdateAttackOwner(ACombatManager& Requester)
