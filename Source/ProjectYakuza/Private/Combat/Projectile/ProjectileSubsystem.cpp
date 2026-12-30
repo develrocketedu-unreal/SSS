@@ -232,6 +232,8 @@ bool UProjectileSubsystem::SpawnProjectile(const FProjectileSpawnParams& Params)
 		|| Params.LifeTime <= 0.0f
 		|| Params.CollisionRadius <= 0.0f
 		|| Params.Damage <= 0.0f
+		// 관통 횟수가 음수인 잘못된 발사 요청을 차단한다.
+		|| Params.PierceCount < 0
 		|| !Params.DamageEffectClass)
 	{
 		return false;
@@ -251,6 +253,9 @@ bool UProjectileSubsystem::SpawnProjectile(const FProjectileSpawnParams& Params)
 
 	Projectile.RemainingLifeTime = Params.LifeTime;
 	Projectile.CollisionRadius = Params.CollisionRadius;
+
+	// 발사 시 확정된 관통 횟수를 각 투사체의 독립적인 상태로 저장한다.
+	Projectile.RemainingPierceCount = Params.PierceCount;
 
 	Projectile.SourceActor = Params.SourceActor;
 	

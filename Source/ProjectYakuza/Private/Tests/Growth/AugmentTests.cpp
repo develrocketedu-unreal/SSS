@@ -30,6 +30,7 @@
 // Mass 일반 적 생성 및 체력 조회
 #include "Combat/Enemy/EnemySpawner.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "Engine/SkeletalMesh.h"
 #include "NavMesh/RecastNavMesh.h"
@@ -4206,10 +4207,35 @@ bool FBasicFireFallbackTest::RunTest(const FString& Parameters)
 	// 6. 투사체 서브시스템이 존재하지 않으면 발사를 차단한다.
 	bPassed &= TestFalse(TEXT("서브시스템 누락 시 발사 차단"), UGA_BasicFire::FireWithWeaponMods(nullptr, Params));
 
+	// 7. 피해량이 0인 투사체의 직접 생성을 차단한다.
+	// 무기 개조 계산을 우회하여 서브시스템 자체의 검증을 확인한다.
+	{
+		FProjectileSpawnParams InvalidDamage = Params;
+		InvalidDamage.Damage = 0.0f;
+
+		bPassed &= TestFalse(TEXT("피해량 0인 투사체 생성 차단"),Subsystem->SpawnProjectile(InvalidDamage));
+	}
+
+	// 8. 음수 피해량을 가진 투사체의 생성을 차단한다.
+	{
+		FProjectileSpawnParams NegativeDamage = Params;
+		NegativeDamage.Damage = -1.0f;
+
+		bPassed &= TestFalse(TEXT("음수 피해량 투사체 생성 차단"),Subsystem->SpawnProjectile(NegativeDamage));
+	}
+
+	// 9. 음수 관통 횟수를 가진 투사체의 생성을 차단한다.
+	{
+		FProjectileSpawnParams InvalidPierce = Params;
+		InvalidPierce.PierceCount = -1;
+
+		bPassed &= TestFalse(TEXT("음수 관통 횟수 투사체 생성 차단"),Subsystem->SpawnProjectile(InvalidPierce));
+	}
+
 	// 발사 실패 시 잘못된 투사체가 추가되지 않아야 한다.
 	bPassed &= TestEqual(TEXT("발사 실패 시 투사체 수 유지"), Subsystem->GetActiveProjectileCount(), Before);
 
-	AddInfo(FString::Printf(TEXT("[BasicFireFallback] FallbackCases=5 | RejectedCases=2 | Passed=%s"),
+	AddInfo(FString::Printf(TEXT("[BasicFireFallback] FallbackCases=5 | RejectedCases=5 | Passed=%s"),
 		bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;

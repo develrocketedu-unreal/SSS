@@ -23,6 +23,10 @@ struct FProjectileSpawnParams
 	float Damage = 0.0f;
 	
 	TSubclassOf<UGameplayEffect> DamageEffectClass;
+
+	// 최초 피격 이후 추가로 관통할 수 있는 적의 수.
+	// 기본값이 0이면 기존처럼 첫 번째 피격에서 소멸한다.
+	int32 PierceCount = 0;
 };
 
 /**
@@ -41,4 +45,8 @@ struct FProjectileData
 	TWeakObjectPtr<AActor> SourceActor;
 	
 	TWeakObjectPtr<UClass> DamageEffectClass;
+
+	// 현재 투사체에 남아 있는 관통 횟수.
+	// 유효한 대상을 관통할 때마다 1씩 감소한다.
+	int32 RemainingPierceCount = 0;
 };
