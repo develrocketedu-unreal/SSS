@@ -8,6 +8,7 @@
 #include "ProjectYakuzaCharacter.generated.h"
 
 class UCameraComponent;
+class UGameplayEffect;
 class USpringArmComponent;
 class UTargetingComponent;
 
@@ -41,6 +42,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat")
 	void StopAutoAttack();
 
+	bool CanReceiveEnemyDamage() const;
+	void ReceiveEnemyDamage(float Damage);
+
 	virtual void NotifyControllerChanged() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
@@ -65,6 +69,11 @@ public:
 	float GetCombatAimYawOffset() const;
 	
 private:
+	UPROPERTY(EditDefaultsOnly, Category="Combat|Damage")
+	TSubclassOf<UGameplayEffect> EnemyDamageEffectClass;
+
+	mutable bool bWarnedInvalidDamageEffect = false;
+
 	/** Top down camera */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Components", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UCameraComponent> TopDownCameraComponent;

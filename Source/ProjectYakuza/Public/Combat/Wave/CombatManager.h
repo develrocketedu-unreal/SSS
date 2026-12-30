@@ -33,6 +33,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Combat")
 	void StopCombat();
 
+	// 전투 중이며 스포너 제어권을 보유한 경우에만 처음 확정한 플레이어를 반환한다.
+	ABaseCharacter* GetEnemyAttackTarget() const;
+
 	UFUNCTION(BlueprintPure, Category="Combat")
 	float GetElapsedCombatTime() const { return static_cast<float>(Elapsed); }
 
