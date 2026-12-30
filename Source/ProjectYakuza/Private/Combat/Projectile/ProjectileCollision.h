@@ -2,10 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "Combat/Enemy/EnemyTarget.h"
+#include "Combat/Enemy/EnemySweep.h"
+#include "Engine/HitResult.h"
 
 // 함수의 참조 매개변수로 사용하므로 전방 선언한다.
 struct FProjectileData;
 class UMassEnemySubsystem;
+class UWorld;
 
 /**
  * 투사체의 충돌 후보 탐색 및 정렬을 담당한다.
@@ -45,6 +48,72 @@ namespace ProjectileCollision
 	using FMassHitList = TArray<FMassHit, TInlineAllocator<8>>;
 
 	/**
+	 * 투사체와 충돌한 GAS 적 후보.
+	 *
+	 * 실제 충돌 정보는 원본 FHitResult 배열에 유지하고,
+	 * 대상 식별자와 배열 인덱스만 저장한다.
+	 *
+	 * 후보 정렬 과정에서 FHitResult 전체가
+	 * 반복적으로 복사되는 비용을 줄인다.
+	 */
+	struct FActorHit
+	{
+		// 기존 GAS 및 Mass 공통 대상 식별 구조를 재사용한다.
+		FEnemyTarget Target;
+
+		// 원본 월드 충돌 결과 배열의 인덱스.
+		int32 HitIndex = INDEX_NONE;
+
+		// 이동 구간에서 최초로 충돌한 정규화 시각.
+		double Time = 0.0;
+	};
+
+	/**
+	 * GAS 적 충돌 후보를 저장하는 임시 배열.
+	 *
+	 * 소수의 충돌 후보는 인라인 저장 공간을 사용하며,
+	 * 8개를 초과하면 필요한 만큼 확장한다.
+	 */
+	using FActorHitList = TArray<FActorHit, TInlineAllocator<8>>;
+
+	/**
+	 * 한 투사체의 이동 구간에서 탐색한 월드 충돌 결과.
+	 *
+	 * GAS 적 충돌 후보와 탄환을 차단하는 월드 충돌을
+	 * 하나의 탐색 결과로 관리한다.
+	 */
+	struct FWorldHits
+	{
+		// 엔진의 다중 충돌 탐색 결과를 보관한다.
+		// GAS 피해 적용 시 실제 FHitResult를 재사용한다.
+		TArray<FHitResult> RawHits;
+
+		// 중복 대상과 기존 피격 대상을 제외한 GAS 적 후보.
+		FActorHitList ActorHits;
+
+		// 탄환을 차단하는 가장 가까운 월드 충돌 시각.
+		// 충돌이 없으면 기존 EnemySweep의 NoHit을 사용한다.
+		double BlockTime = EnemySweep::NoHit;
+
+		// 월드 충돌의 원본 FHitResult 인덱스.
+		// 향후 벽 충돌 이펙트 및 디버그 표시에 활용한다.
+		int32 BlockHitIndex = INDEX_NONE;
+
+		/**
+		 * 이전 투사체의 탐색 결과만 초기화한다.
+		 * 기존에 확보한 배열 저장 공간은 재사용한다.
+		 */
+		void Reset()
+		{
+			RawHits.Reset();
+			ActorHits.Reset();
+
+			BlockTime = EnemySweep::NoHit;
+			BlockHitIndex = INDEX_NONE;
+		}
+	};
+
+	/**
 	 * 투사체 이동 구간과 충돌하는 Mass 적을 탐색한다.
 	 *
 	 * 사망한 적과 기존 피격 대상을 제외하고,
@@ -61,4 +130,25 @@ namespace ProjectileCollision
 	 */
 	void CollectMassHits(const UMassEnemySubsystem& Mass, const FProjectileData& Projectile, const FVector& Start,
 		const FVector& End, double Before, FMassHitList& OutHits);
+
+	/**
+	 * 투사체 이동 구간에서 GAS 적과 월드 충돌을 탐색한다.
+	 *
+	 * 발사자와 기존 피격 대상을 제외하고,
+	 * 동일한 적의 여러 컴포넌트가 충돌한 경우
+	 * 최초 충돌 정보만 유지한다.
+	 *
+	 * 탄환을 차단하는 월드 충돌 시각과 동일하거나
+	 * 이후에 충돌한 적은 후보에서 제외한다.
+	 *
+	 * 실제 피해 적용 및 관통 횟수 차감은 수행하지 않는다.
+	 *
+	 * @param World       현재 투사체가 존재하는 월드
+	 * @param Projectile  현재 투사체의 런타임 데이터
+	 * @param Start       이동 구간 시작 위치
+	 * @param End         이동 구간 종료 위치
+	 * @param OutHits     월드 충돌 탐색 결과
+	 */
+	void CollectWorldHits(UWorld& World, const FProjectileData& Projectile, const FVector& Start,
+		const FVector& End, FWorldHits& OutHits);
 }

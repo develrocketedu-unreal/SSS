@@ -25,6 +25,15 @@
 // 비정상적인 부동소수점 입력 검증
 #include <limits>
 
+// 실제 GAS 적의 체력 초기화 및 피해 미적용 검증
+#include "AbilitySystemComponent.h"
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+
+// 테스트용 월드 충돌체 및 중복 충돌 컴포넌트 생성
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/Actor.h"
+
 // 피격 이력 테스트 전용 헬퍼 함수.
 namespace ProjectilePierceTest
 {
@@ -856,6 +865,571 @@ bool FProjectileMassCollectTest::RunTest(const FString& Parameters)
 
 	// 등록되지 않은 테스트 조건이 전달되면 명시적으로 실패시킨다.
 	AddError(FString::Printf(TEXT("알 수 없는 Mass 충돌 테스트 조건: %s"), *Parameters));
+
+	return false;
+}
+
+/**
+ * 실제 GAS 적 및 월드 충돌체를 대상으로
+ * 투사체 관통 충돌 후보 탐색을 검증한다.
+ *
+ * 각 테스트는 독립적인 월드를 사용하며,
+ * 실제 피해 적용과 투사체 제거는 수행하지 않는다.
+ */
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FProjectileWorldCollectTest, "ProjectYakuza.Growth.ProjectilePierce.WorldCollect",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+void FProjectileWorldCollectTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
+{
+	// 각각의 충돌 조건을 독립적으로 실행할 수 있도록 등록한다.
+	const TCHAR* Cases[] =
+	{
+		TEXT("Empty"),
+		TEXT("Single"),
+		TEXT("Order"),
+		TEXT("IgnoreSource"),
+		TEXT("IgnoreHistory"),
+		TEXT("Duplicate"),
+		TEXT("Wall"),
+		TEXT("Invalid")
+	};
+
+	for (const TCHAR* CaseName : Cases)
+	{
+		OutBeautifiedNames.Add(CaseName);
+		OutTestCommands.Add(CaseName);
+	}
+}
+
+bool FProjectileWorldCollectTest::RunTest(const FString& Parameters)
+{
+	using namespace ProjectileCollision;
+
+	// 기존 성장 시스템의 독립 테스트 월드를 재사용한다.
+	UWorld* World = GrowthTest::CreateTestWorld();
+
+	if (!TestNotNull(TEXT("월드 충돌 테스트 월드 생성"), World))
+	{
+		return false;
+	}
+
+	// 중간 실패 시에도 생성한 액터와 월드를 정리한다.
+	ON_SCOPE_EXIT
+	{
+		GrowthTest::DestroyTestWorld(World);
+	};
+
+	// 모든 테스트에서 동일한 투사체 이동 구간을 사용한다.
+	const FVector Start(0.0, 0.0, 100.0);
+	const FVector End(1000.0, 0.0, 100.0);
+
+	// 일반 테스트에서는 발사자를 이동 구간 밖에 배치한다.
+	const FVector SourceLocation(-500.0, 0.0, 100.0);
+
+	AEnemyCharacter* Source = GrowthTest::SpawnEnemy(World, SourceLocation);
+
+	if (!TestNotNull(TEXT("테스트 발사자 생성"), Source))
+	{
+		return false;
+	}
+
+	// 실제 투사체 런타임 데이터를 구성한다.
+	FProjectileData Projectile;
+
+	Projectile.SourceActor = Source;
+	Projectile.CollisionRadius = 8.0f;
+	Projectile.RemainingPierceCount = 3;
+
+	FWorldHits Hits;
+
+	bool bPassed = true;
+
+	// 모든 테스트에서 동일한 충돌 탐색 함수를 호출한다.
+	auto Collect = [&]()
+	{
+		CollectWorldHits(*World, Projectile, Start, End, Hits);
+	};
+
+	// 지정한 X 좌표에 실제 GAS 적을 생성한다.
+	// Blueprint의 밸런스 수치가 변경되어도
+	// 동일한 테스트 조건을 유지하도록 체력을 초기화한다.
+	auto SpawnEnemyAt = [&](double X) -> AEnemyCharacter*
+	{
+		const FVector Location(X, 0.0, 100.0);
+
+		AEnemyCharacter* Enemy = GrowthTest::SpawnEnemy(World, Location);
+
+		if (!IsValid(Enemy))
+		{
+			return nullptr;
+		}
+
+		UAbilitySystemComponent* ASC = Enemy->GetAbilitySystemComponent();
+
+		if (!IsValid(ASC))
+		{
+			return nullptr;
+		}
+
+		// 기존 GAS 피격 자동화 테스트와 동일한 체력을 사용한다.
+		constexpr float InitialHealth = 100.0f;
+
+		ASC->SetNumericAttributeBase(UBaseAttributeSet::GetMaxHealthAttribute(), InitialHealth);
+
+		ASC->SetNumericAttributeBase(UBaseAttributeSet::GetHealthAttribute(), InitialHealth);
+
+		// 테스트용 캡슐 크기와 충돌 조건을 통일한다.
+		UCapsuleComponent* Capsule = Enemy->GetCapsuleComponent();
+
+		if (!IsValid(Capsule))
+		{
+			return nullptr;
+		}
+
+		Capsule->SetCapsuleSize(42.0f, 88.0f);
+		Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Capsule->SetCollisionObjectType(ECC_Pawn);
+		Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+
+		return Enemy;
+	};
+
+	// 이동 구간에 충돌 대상이 존재하지 않는 상황을 검증한다.
+	if (Parameters == TEXT("Empty"))
+	{
+		// 이전 투사체의 탐색 결과가 남아 있는 상황을 재현한다.
+		Hits.RawHits.AddDefaulted();
+		Hits.ActorHits.AddDefaulted();
+
+		Hits.BlockTime = 0.5;
+		Hits.BlockHitIndex = 0;
+
+		Collect();
+
+		bPassed &= TestEqual(TEXT("원본 충돌 결과 초기화"), Hits.RawHits.Num(), 0);
+
+		bPassed &= TestEqual(TEXT("GAS 적 충돌 후보 없음"), Hits.ActorHits.Num(), 0);
+
+		bPassed &= TestEqual(TEXT("월드 충돌 시각 초기화"), Hits.BlockTime, EnemySweep::NoHit);
+
+		bPassed &= TestEqual(TEXT("월드 충돌 인덱스 초기화"), Hits.BlockHitIndex, INDEX_NONE);
+
+		return bPassed;
+	}
+
+	// 한 마리의 GAS 적과 충돌하는 상황을 검증한다.
+	if (Parameters == TEXT("Single"))
+	{
+		AEnemyCharacter* Enemy = SpawnEnemyAt(500.0);
+
+		if (!TestNotNull(TEXT("단일 GAS 적 생성"), Enemy))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("단일 GAS 충돌 후보 수"),
+			Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		const FActorHit& Candidate = Hits.ActorHits[0];
+
+		bPassed &= TestTrue(TEXT("충돌 대상과 생성한 적 일치"), Candidate.Target.Actor.Get() == Enemy);
+
+		// 실제 캡슐 반경을 이용해 최초 접촉 시각을 계산한다.
+		const double EnemyRadius = Enemy->GetCapsuleComponent()->GetScaledCapsuleRadius();
+
+		const double ExpectedTime = (500.0 - EnemyRadius - Projectile.CollisionRadius) / 1000.0;
+
+		bPassed &= TestTrue(TEXT("단일 GAS 적 최초 충돌 시각"),
+			FMath::IsNearlyEqual(Candidate.Time, ExpectedTime, 0.005));
+
+		// GAS 피해 적용 시 사용할 원본 충돌 정보가 유효해야 한다.
+		if (!TestTrue(TEXT("원본 충돌 결과 인덱스 유효성"),
+			Hits.RawHits.IsValidIndex(Candidate.HitIndex)))
+		{
+			return false;
+		}
+
+		const FHitResult& RawHit = Hits.RawHits[Candidate.HitIndex];
+
+		bPassed &= TestTrue(TEXT("원본 충돌 대상 일치"), RawHit.GetActor() == Enemy);
+
+		bPassed &= TestTrue(TEXT("원본 충돌 시각 유지"),
+			FMath::IsNearlyEqual(Candidate.Time, static_cast<double>(RawHit.Time), 0.000001));
+
+		bPassed &= TestEqual(TEXT("GAS 적을 월드 장애물로 처리하지 않음"), Hits.BlockHitIndex, INDEX_NONE);
+
+		// 후보 탐색에서는 실제 피해가 발생하지 않아야 한다.
+		const float Health =
+			Enemy->GetAbilitySystemComponent()->GetNumericAttribute(UBaseAttributeSet::GetHealthAttribute());
+
+		bPassed &= TestEqual(TEXT("탐색 이후 GAS 적 체력 유지"), Health, 100.0f);
+
+		bPassed &= TestEqual(TEXT("탐색 이후 관통 횟수 유지"), Projectile.RemainingPierceCount, 3);
+
+		bPassed &= TestFalse(TEXT("탐색만으로 피격 이력 생성 금지"), Projectile.HasHitHistory());
+
+		return bPassed;
+	}
+
+	// 생성 순서와 무관하게 실제 충돌 시각 순서로 정렬해야 한다.
+	if (Parameters == TEXT("Order"))
+	{
+		AEnemyCharacter* FarEnemy = SpawnEnemyAt(800.0);
+		AEnemyCharacter* NearEnemy = SpawnEnemyAt(200.0);
+		AEnemyCharacter* MiddleEnemy = SpawnEnemyAt(500.0);
+
+		if (!TestTrue(TEXT("정렬 검증용 GAS 적 생성"),
+			IsValid(FarEnemy) && IsValid(NearEnemy) && IsValid(MiddleEnemy)))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("다중 GAS 충돌 후보 수"), Hits.ActorHits.Num(), 3))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("첫 번째 충돌 대상"), Hits.ActorHits[0].Target.Actor.Get() == NearEnemy);
+
+		bPassed &= TestTrue(TEXT("두 번째 충돌 대상"), Hits.ActorHits[1].Target.Actor.Get() == MiddleEnemy);
+
+		bPassed &= TestTrue(TEXT("세 번째 충돌 대상"), Hits.ActorHits[2].Target.Actor.Get() == FarEnemy);
+
+		bPassed &= TestTrue(TEXT("충돌 시각 오름차순 정렬"),
+			Hits.ActorHits[0].Time < Hits.ActorHits[1].Time && Hits.ActorHits[1].Time < Hits.ActorHits[2].Time);
+
+		// 정렬 이후에도 원본 FHitResult와 연결이 유지되어야 한다.
+		for (const FActorHit& Candidate : Hits.ActorHits)
+		{
+			if (!TestTrue(TEXT("정렬 이후 원본 인덱스 유효성"), Hits.RawHits.IsValidIndex(Candidate.HitIndex)))
+			{
+				return false;
+			}
+
+			bPassed &= TestTrue(TEXT("정렬 이후 원본 충돌 대상 일치"),
+				Hits.RawHits[Candidate.HitIndex].GetActor() == Candidate.Target.Actor.Get());
+		}
+
+		return bPassed;
+	}
+
+	// 발사자의 충돌 컴포넌트가 이동 경로에 있어도
+	// 자신의 탄환에 충돌하지 않아야 한다.
+	if (Parameters == TEXT("IgnoreSource"))
+	{
+		Source->SetActorLocation(FVector(250.0, 0.0, 100.0),
+			false, nullptr, ETeleportType::TeleportPhysics);
+
+		UCapsuleComponent* SourceCapsule = Source->GetCapsuleComponent();
+
+		// 발사자가 실제 충돌 질의 대상이 되도록 설정한다.
+		SourceCapsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+
+		SourceCapsule->SetCollisionObjectType(ECC_Pawn);
+		SourceCapsule->SetCollisionResponseToAllChannels(ECR_Block);
+
+		AEnemyCharacter* Enemy = SpawnEnemyAt(700.0);
+
+		if (!TestNotNull(TEXT("발사자 제외 검증용 적 생성"), Enemy))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("발사자 제외 이후 후보 수"), Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("발사자 뒤의 적 검출"), Hits.ActorHits[0].Target.Actor.Get() == Enemy);
+
+		// 엔진 질의 단계에서도 발사자가 제외되어야 한다.
+		for (const FHitResult& Hit : Hits.RawHits)
+		{
+			bPassed &= TestTrue(TEXT("원본 충돌 결과에서 발사자 제외"), Hit.GetActor() != Source);
+		}
+
+		bPassed &= TestEqual(TEXT("발사자를 장애물로 처리하지 않음"), Hits.BlockHitIndex, INDEX_NONE);
+
+		return bPassed;
+	}
+
+	// 마지막 관통 횟수를 소진한 이후에도
+	// 이미 피격한 적을 다시 충돌 대상으로 선택하지 않아야 한다.
+	if (Parameters == TEXT("IgnoreHistory"))
+	{
+		AEnemyCharacter* FirstEnemy = SpawnEnemyAt(200.0);
+		AEnemyCharacter* SecondEnemy = SpawnEnemyAt(600.0);
+
+		if (!TestTrue(TEXT("피격 이력 검증용 GAS 적 생성"), IsValid(FirstEnemy) && IsValid(SecondEnemy)))
+		{
+			return false;
+		}
+
+		const FEnemyTarget FirstTarget{FirstEnemy, nullptr, {}};
+
+		const FEnemyTarget SecondTarget{SecondEnemy, nullptr, {}};
+
+		// 첫 번째 적을 이미 관통한 상황을 재현한다.
+		Projectile.RemainingPierceCount = 1;
+
+		if (!TestTrue(TEXT("기존 GAS 적 관통 기록"), Projectile.TryRecordPierce(FirstTarget)))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("기존 피격 대상 제외 이후 후보 수"), Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("새로운 GAS 적만 후보로 반환"), Hits.ActorHits[0].Target == SecondTarget);
+
+		bPassed &= TestTrue(TEXT("기존 피격 이력 유지"), Projectile.HasHitTarget(FirstTarget));
+
+		bPassed &= TestFalse(TEXT("새로운 후보의 피격 이력 생성 금지"), Projectile.HasHitTarget(SecondTarget));
+
+		bPassed &= TestEqual(TEXT("소진된 관통 횟수 유지"), Projectile.RemainingPierceCount, 0);
+
+		bPassed &= TestEqual(TEXT("기존 피격 대상을 장애물로 처리하지 않음"), Hits.BlockHitIndex, INDEX_NONE);
+
+		return bPassed;
+	}
+
+	// 동일 액터의 여러 컴포넌트가 충돌해도
+	// 하나의 관통 대상으로만 처리해야 한다.
+	if (Parameters == TEXT("Duplicate"))
+	{
+		AEnemyCharacter* Enemy = SpawnEnemyAt(500.0);
+
+		if (!TestNotNull(TEXT("중복 충돌 검증용 GAS 적 생성"), Enemy))
+		{
+			return false;
+		}
+
+		// 테스트 월드에서만 추가 충돌 컴포넌트를 생성한다.
+		// 실제 몬스터 Blueprint와 클래스 기본값은 수정하지 않는다.
+		UBoxComponent* ExtraCollision = NewObject<UBoxComponent>(Enemy);
+
+		if (!TestNotNull(TEXT("추가 충돌 컴포넌트 생성"),
+			ExtraCollision))
+		{
+			return false;
+		}
+
+		ExtraCollision->SetupAttachment(Enemy->GetRootComponent());
+
+		ExtraCollision->SetBoxExtent(FVector(15.0, 30.0, 30.0));
+
+		ExtraCollision->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+
+		ExtraCollision->SetCollisionObjectType(ECC_Pawn);
+		ExtraCollision->SetCollisionResponseToAllChannels(ECR_Block);
+		ExtraCollision->SetGenerateOverlapEvents(false);
+
+		ExtraCollision->RegisterComponent();
+
+		// 기존 캡슐보다 먼저 탄환과 접촉하도록 배치한다.
+		ExtraCollision->SetWorldLocation(FVector(400.0, 0.0, 100.0));
+
+		Collect();
+
+		int32 RawEnemyHitCount = 0;
+
+		for (const FHitResult& Hit : Hits.RawHits)
+		{
+			if (Hit.GetActor() == Enemy)
+			{
+				++RawEnemyHitCount;
+			}
+		}
+
+		// 실제로 중복 충돌 상황이 만들어졌는지 먼저 확인한다.
+		if (!TestTrue(TEXT("동일 적의 원본 충돌 결과 2개 이상"), RawEnemyHitCount >= 2))
+		{
+			return false;
+		}
+
+		if (!TestEqual(TEXT("중복 제거 이후 GAS 후보 수"), Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		const FActorHit& Candidate = Hits.ActorHits[0];
+
+		if (!TestTrue(TEXT("최초 충돌 결과 인덱스 유효성"), Hits.RawHits.IsValidIndex(Candidate.HitIndex)))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("동일 적의 최초 접촉 컴포넌트 유지"),
+			Hits.RawHits[Candidate.HitIndex].GetComponent() == ExtraCollision);
+
+		bPassed &= TestTrue(TEXT("중복 제거 이후 대상 유지"), Candidate.Target.Actor.Get() == Enemy);
+
+		return bPassed;
+	}
+
+		// 월드 장애물 뒤에 존재하는 GAS 적이
+	// 관통 후보에 포함되지 않아야 한다.
+	if (Parameters == TEXT("Wall"))
+	{
+		AEnemyCharacter* FrontEnemy = SpawnEnemyAt(200.0);
+		AEnemyCharacter* BehindEnemy = SpawnEnemyAt(800.0);
+
+		if (!TestTrue(TEXT("벽 충돌 검증용 GAS 적 생성"),
+			IsValid(FrontEnemy) && IsValid(BehindEnemy)))
+		{
+			return false;
+		}
+
+		// 테스트 월드에 임시 장애물 액터를 생성한다.
+		AActor* Wall = World->SpawnActor<AActor>();
+
+		if (!TestNotNull(TEXT("월드 장애물 액터 생성"), Wall))
+		{
+			return false;
+		}
+
+		UBoxComponent* WallCollision = NewObject<UBoxComponent>(Wall);
+
+		if (!TestNotNull(TEXT("월드 장애물 충돌체 생성"), WallCollision))
+		{
+			return false;
+		}
+
+		Wall->SetRootComponent(WallCollision);
+
+		// X축 전체 두께 40cm의 장애물을 생성한다.
+		WallCollision->SetBoxExtent(FVector(20.0, 200.0, 200.0));
+
+		WallCollision->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+
+		WallCollision->SetCollisionObjectType(ECC_WorldStatic);
+		WallCollision->SetCollisionResponseToAllChannels(ECR_Block);
+		WallCollision->SetGenerateOverlapEvents(false);
+
+		WallCollision->RegisterComponent();
+
+		Wall->SetActorLocation(FVector(500.0, 0.0, 100.0));
+
+		Collect();
+
+		if (!TestEqual(TEXT("벽 이전 GAS 충돌 후보 수"), Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("벽 앞의 GAS 적만 포함"), Hits.ActorHits[0].Target.Actor.Get() == FrontEnemy);
+
+		if (!TestTrue(TEXT("월드 충돌 인덱스 유효성"), Hits.RawHits.IsValidIndex(Hits.BlockHitIndex)))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("월드 충돌 대상 일치"), Hits.RawHits[Hits.BlockHitIndex].GetActor() == Wall);
+
+		// 벽 중심 500 - 반쪽 두께 20 - 탄환 반경 8
+		// 최초 접촉 지점은 약 472cm이다.
+		constexpr double ExpectedBlockTime = 0.472;
+
+		bPassed &= TestTrue(TEXT("월드 장애물 최초 충돌 시각"),
+			FMath::IsNearlyEqual(Hits.BlockTime, ExpectedBlockTime, 0.005));
+
+		// 장애물 뒤의 적이 실제 원본 탐색에 포함됐는지 확인한다.
+		// 이후 후보 필터링이 정상적으로 동작했음을 검증한다.
+		const bool bFoundBehindEnemy = Hits.RawHits.ContainsByPredicate(
+				[BehindEnemy](const FHitResult& Hit)
+				{
+					return Hit.GetActor() == BehindEnemy;
+				});
+
+		bPassed &= TestTrue(TEXT("원본 충돌 결과에 벽 뒤의 적 존재"), bFoundBehindEnemy);
+
+		return bPassed;
+	}
+
+	// 비정상 입력 및 유효하지 않은 발사자가 전달되면
+	// 이전 탐색 결과를 제거하고 탐색을 중단해야 한다.
+	if (Parameters == TEXT("Invalid"))
+	{
+		AEnemyCharacter* Enemy = SpawnEnemyAt(500.0);
+
+		if (!TestNotNull(TEXT("비정상 입력 검증용 적 생성"), Enemy))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("정상 입력 기준 후보 수"),
+			Hits.ActorHits.Num(), 1))
+		{
+			return false;
+		}
+
+		// 이전 충돌 결과가 남아 있는 상황을 반복해서 재현한다.
+		auto CheckInvalid = [&](const TCHAR* Description)
+		{
+			Hits.RawHits.AddDefaulted();
+			Hits.ActorHits.AddDefaulted();
+
+			Hits.BlockTime = 0.5;
+			Hits.BlockHitIndex = 0;
+
+			Collect();
+
+			const bool bReset = Hits.RawHits.IsEmpty() && Hits.ActorHits.IsEmpty()
+				&& Hits.BlockTime == EnemySweep::NoHit && Hits.BlockHitIndex == INDEX_NONE;
+
+			bPassed &= TestTrue(Description, bReset);
+		};
+
+		Projectile.CollisionRadius = 0.0f;
+		CheckInvalid(TEXT("충돌 반경 0 차단"));
+
+		Projectile.CollisionRadius = -1.0f;
+		CheckInvalid(TEXT("음수 충돌 반경 차단"));
+
+		Projectile.CollisionRadius = std::numeric_limits<float>::quiet_NaN();
+
+		CheckInvalid(TEXT("NaN 충돌 반경 차단"));
+
+		Projectile.CollisionRadius = std::numeric_limits<float>::infinity();
+
+		CheckInvalid(TEXT("무한대 충돌 반경 차단"));
+
+		// 반경을 정상화한 뒤 발사자 유효성 검사를 수행한다.
+		Projectile.CollisionRadius = 8.0f;
+		Projectile.SourceActor.Reset();
+
+		CheckInvalid(TEXT("발사자 미지정 차단"));
+
+		// 정상적인 입력으로 복구한 이후에도 탐색이 가능해야 한다.
+		Projectile.SourceActor = Source;
+
+		Collect();
+
+		bPassed &= TestEqual(TEXT("정상 입력 복구 이후 후보 수"), Hits.ActorHits.Num(), 1);
+
+		return bPassed;
+	}
+
+	// 등록되지 않은 검증 조건은 성공 처리하지 않는다.
+	AddError(FString::Printf(
+		TEXT("알 수 없는 월드 충돌 테스트 조건: %s"),
+		*Parameters));
 
 	return false;
 }
