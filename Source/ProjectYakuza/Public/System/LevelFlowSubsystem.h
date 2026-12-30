@@ -6,6 +6,8 @@
 #include "LevelFlowSubsystem.generated.h"
 
 class ACombatManager;
+class UGrowthComponent;
+class ULevelFlowNoticeWidget;
 class UWorld;
 struct FActorsInitializedParams;
 enum class ECombatRunState : uint8;
@@ -26,7 +28,8 @@ enum class ELevelFlowTravelResult : uint8
 	Queued,
 	AlreadyTravelling,
 	UnavailableInCurrentWorld,
-	InvalidDestination
+	InvalidDestination,
+	RewardSaveFailed
 };
 
 /** Coordinates level travel for the standalone lobby and combat loop. */
@@ -62,10 +65,17 @@ private:
 	void HandleWorldBeginTearDown(UWorld* World);
 	void ApplyCombatEntryUpgrades(UWorld& World, bool bAllowRetry);
 	bool ObserveCombatManager(UWorld& World);
+	void TrackCombatReward(UWorld& World);
+	void StopTrackingCombatReward();
+	bool TrySavePendingCombatReward();
+	void ShowFlowNotice(const FText& Message);
 	void StopObservingWorld();
 
 	UFUNCTION()
 	void HandleCombatStateChanged(ECombatRunState CombatState);
+
+	UFUNCTION()
+	void HandleCombatChoicesChanged(int32 PendingChoices);
 
 	UPROPERTY(Config)
 	TSoftObjectPtr<UWorld> LobbyMap;
@@ -73,11 +83,18 @@ private:
 	UPROPERTY(Config)
 	TSoftObjectPtr<UWorld> CombatMap;
 
+	UPROPERTY(Config)
+	TSoftClassPtr<ULevelFlowNoticeWidget> NoticeWidgetClass;
+
 	ELevelFlowState State = ELevelFlowState::Unavailable;
 	bool bReturnToLobbyOnCombatEnd = false;
 	bool bRetryLobbyUpgradesWhenReady = false;
+	int64 EarnedCombatReward = 0;
+	int64 PendingCombatReward = 0;
+	TWeakObjectPtr<UGrowthComponent> CombatGrowth;
 	TWeakObjectPtr<UWorld> ObservedWorld;
 	TWeakObjectPtr<ACombatManager> ObservedCombatManager;
+	TWeakObjectPtr<ULevelFlowNoticeWidget> NoticeWidget;
 	FDelegateHandle ActorsInitializedHandle;
 	FDelegateHandle WorldBeginPlayHandle;
 	FDelegateHandle WorldTearDownHandle;

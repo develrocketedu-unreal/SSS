@@ -157,13 +157,30 @@ bool UProjectYakuzaProfileSubsystem::SavePermanentUpgradeProgress(FGameplayTag U
 	}
 	Entry->Level = NewLevel;
 	Updated->CurrencyBalance = NewBalance;
+	return CommitProfileUpdate(*Updated.Get());
+}
 
-	if (!SaveProfile(Updated.Get()))
+bool UProjectYakuzaProfileSubsystem::SaveCombatReward(int64 Amount)
+{
+	if (!Profile || Amount <= 0 || Profile->CurrencyBalance < 0
+		|| Amount > MAX_int64 - Profile->CurrencyBalance)
+	{
+		return false;
+	}
+
+	const TStrongObjectPtr<UProjectYakuzaSaveGame> Updated(DuplicateObject<UProjectYakuzaSaveGame>(Profile, this));
+	Updated->CurrencyBalance += Amount;
+	return CommitProfileUpdate(*Updated.Get());
+}
+
+bool UProjectYakuzaProfileSubsystem::CommitProfileUpdate(UProjectYakuzaSaveGame& Updated)
+{
+	if (!SaveProfile(&Updated))
 	{
 		UE_LOG(LogProjectYakuza, Error, TEXT("Could not update profile slot '%s'."), *DefaultProfileSlotName);
 		return false;
 	}
 
-	Profile = Updated.Get();
+	Profile = &Updated;
 	return true;
 }
