@@ -8,6 +8,7 @@
 #include "Misc/Optional.h"
 #include "ProjectYakuzaPlayerController.generated.h"
 
+class UPlayerVitalsWidget;
 class UEnhancedInputComponent;
 class UEnhancedInputLocalPlayerSubsystem;
 class UInputAction;
@@ -21,7 +22,19 @@ class AProjectYakuzaPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 
+public:
+	AProjectYakuzaPlayerController();
+
 protected:
+	virtual void BeginPlay() override;
+
+	// 캐릭터 교체는 위젯이 처리하고 레벨 이동 시 컨트롤러가 정리한다.
+	UPROPERTY(Transient)
+	TObjectPtr<UPlayerVitalsWidget> PlayerVitals;
+
+	UPROPERTY(EditDefaultsOnly, Category="UI")
+	TSubclassOf<UPlayerVitalsWidget> VitalsWidgetClass;
+
 	virtual void SetupInputComponent() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 

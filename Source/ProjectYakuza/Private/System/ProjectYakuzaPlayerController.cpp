@@ -3,6 +3,8 @@
 
 #include "System/ProjectYakuzaPlayerController.h"
 
+#include "Growth/UI/PlayerVitalsWidget.h"
+#include "UObject/ConstructorHelpers.h"
 #include "AITypes.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/HitResult.h"
@@ -19,6 +21,28 @@
 #include "NavigationSystem.h"
 #include "ProjectYakuza.h"
 #include "UObject/UObjectGlobals.h"
+
+AProjectYakuzaPlayerController::AProjectYakuzaPlayerController()
+{
+	// 기존 BP를 기본값으로 참조해 쿠킹 대상에 포함한다.
+	static ConstructorHelpers::FClassFinder<UPlayerVitalsWidget> VitalsBP(
+		TEXT("/Game/Game/Gameplay/Growth/UI/WBP_PlayerVitals"));
+	VitalsWidgetClass = VitalsBP.Class;
+}
+
+void AProjectYakuzaPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+	if (IsLocalPlayerController() && VitalsWidgetClass && !PlayerVitals)
+	{
+		PlayerVitals = CreateWidget<UPlayerVitalsWidget>(this, VitalsWidgetClass);
+		if (PlayerVitals)
+		{
+			// 증강 선택과 성장 HUD보다 아래에 배치한다.
+			PlayerVitals->AddToViewport(5);
+		}
+	}
+}
 
 void AProjectYakuzaPlayerController::SetupInputComponent()
 {
@@ -61,6 +85,11 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 void AProjectYakuzaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	RemoveMovementInput();
+	if (PlayerVitals)
+	{
+		PlayerVitals->RemoveFromParent();
+		PlayerVitals = nullptr;
+	}
 	Super::EndPlay(EndPlayReason);
 }
 

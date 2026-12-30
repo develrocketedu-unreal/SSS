@@ -40,6 +40,15 @@ public class ProjectYakuza : ModuleRules
 			"ProjectYakuza/Variant_TwinStick/UI"
 		});
 
+		// PIE 생명주기 검사는 에디터에서만 사용한다.
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("UnrealEd");
+		}
+
+		// 패키지에서도 체력바 원본을 UFS로 읽는다.
+		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/Vitals/Frame.png", StagedFileType.UFS);
+
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 

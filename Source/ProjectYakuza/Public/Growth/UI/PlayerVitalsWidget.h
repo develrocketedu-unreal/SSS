@@ -45,7 +45,22 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "Vitals")
 	void OnVitalsUnavailable();
 
+// 기존 블루프린트 이벤트와 별개로 네이티브 표시 계층에도 같은 값을 전달한다.
+    void PresentVitals(float Current, float Maximum, bool bFirst);
+    void ClearVitals();
+    virtual int32 NativePaint(const FPaintArgs&, const FGeometry&, const FSlateRect&,
+        FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> Frame;
+    float HP=0, Cap=0, OldRatio=0;
+    double ChangedAt=0;
+
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FSteelVitalsGASTest;
+    friend class FCheckPlayerVitalsPIE;
+#endif
 	// 현재 위젯과 연결된 플레이어 컨트롤러.
 	TWeakObjectPtr<APlayerController> BoundController;
 
