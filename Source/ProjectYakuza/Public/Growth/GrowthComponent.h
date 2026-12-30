@@ -146,6 +146,18 @@ public:
 	bool HasEmptyActiveSlot() const;
 
 	/**
+	 * 지정한 슬롯에 장착된 액티브 스킬의 발동을 요청한다.
+	 *
+	 * 슬롯에 저장된 증강 ID를 통해 기존에 지급한
+	 * GameplayAbility 핸들을 조회하고 발동한다.
+	 *
+	 * @param SlotIndex 액티브 슬롯 인덱스 (0: Q, 1: W, 2: E, 3: R)
+	 * @return GameplayAbility 발동 요청 성공 여부
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Growth|Active")
+	bool TryActivateActiveSlot(int32 SlotIndex);
+
+	/**
 	 * 현재 보유 중인 무기 개조 증강의 최종 계산 결과를 반환한다.
 	 *
 	 * 데이터테이블 조회 및 강화 단계별 재계산을 수행하지 않고
@@ -250,6 +262,9 @@ private:
 
 	// 액티브 스킬 지급, 중복 강화 및 실패 상태 보존 검증
 	friend class FAugmentActiveAbilityTest;
+
+	// 액티브 스킬 발동 및 잘못된 슬롯 상태 검증
+	friend class FAugmentActiveActivationTest;
 
 	// 무기 개조 재계산 및 캐싱 테스트의 공통 환경 구성
 	friend struct FWeaponModTestContext;

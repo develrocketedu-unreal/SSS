@@ -22,6 +22,7 @@
 #include "NavigationSystem.h"
 #include "ProjectYakuza.h"
 #include "UObject/UObjectGlobals.h"
+#include "Growth/GrowthComponent.h"
 
 void AProjectYakuzaPlayerController::SetupInputComponent()
 {
@@ -60,6 +61,43 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 			DodgeAction, ETriggerEvent::Started, this, &AProjectYakuzaPlayerController::Dodge).GetHandle();
 	}
 
+	// QWER 입력 액션을 성장 시스템의 슬롯 순서에 맞춰 구성한다.
+	const UInputAction* SkillActions[] =
+	{
+		SkillQAction.Get(),
+		SkillWAction.Get(),
+		SkillEAction.Get(),
+		SkillRAction.Get()
+	};
+
+	// 동일한 입력 처리 함수에 슬롯 인덱스를 전달한다.
+	for (int32 SlotIndex = 0; SlotIndex < UE_ARRAY_COUNT(SkillActions); ++SlotIndex)
+	{
+		const UInputAction* Action = SkillActions[SlotIndex];
+
+		// 아직 설정되지 않은 액션은 건너뛴다.
+		// 기존 이동 및 회피 입력에는 영향을 주지 않는다.
+		if (!IsValid(Action))
+		{
+			continue;
+		}
+
+		// 액티브 스킬은 버튼 입력 방식만 허용한다.
+		if (Action->ValueType != EInputActionValueType::Boolean)
+		{
+			UE_LOG(LogProjectYakuza, Warning, TEXT("Active skill action must be Boolean: %s"), *GetNameSafe(Action));
+
+			continue;
+		}
+
+		// 버튼을 누르는 순간 한 번만 발동을 요청한다.
+		// 입력을 유지하는 동안 매 프레임 실행되는 것을 방지한다.
+		const uint32 BindingHandle = EnhancedInput->BindAction(Action, ETriggerEvent::Started,
+			this, &AProjectYakuzaPlayerController::OnActiveSkillPressed, SlotIndex).GetHandle();
+
+		ActiveSkillBindingHandles.Add(BindingHandle);
+	}
+
 	if (!InputSubsystem->HasMappingContext(DefaultMappingContext))
 	{
 		InputSubsystem->AddMappingContext(DefaultMappingContext, 0);
@@ -88,6 +126,31 @@ void AProjectYakuzaPlayerController::Dodge()
 		PlayerAvatar->GetAbilitySystemComponent()->TryActivateAbilitiesByTag(
 			FGameplayTagContainer(ProjectGameplayTags::Ability_Dodge), false);
 	}
+}
+
+void AProjectYakuzaPlayerController::OnActiveSkillPressed(int32 SlotIndex)
+{
+	// 현재 컨트롤러가 조작하는 캐릭터를 조회한다.
+	// 캐릭터 교체 이후에도 이전 캐릭터의 스킬이 실행되지 않도록 한다.
+	APawn* ControlledPawn = GetPawn();
+
+	if (!IsValid(ControlledPawn))
+	{
+		return;
+	}
+
+	// 공용 플레이어 캐릭터에 이미 존재하는
+	// GrowthComponent를 재사용한다.
+	UGrowthComponent* Growth = ControlledPawn->FindComponentByClass<UGrowthComponent>();
+
+	if (!IsValid(Growth))
+	{
+		return;
+	}
+
+	// 장착 스킬 조회 및 실제 GAS 발동은
+	// GrowthComponent에 위임한다.
+	Growth->TryActivateActiveSlot(SlotIndex);
 }
 
 void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)
@@ -233,7 +296,18 @@ void AProjectYakuzaPlayerController::RemoveMovementInput()
 			EnhancedInput->RemoveBindingByHandle(DodgeBindingHandle);
 			DodgeBindingHandle = 0;
 		}
+
+		// 기존 액티브 스킬 입력 바인딩을 제거한다.
+		// 입력 컴포넌트 재설정 시 중복 발동을 방지한다.
+		for (const uint32 BindingHandle : ActiveSkillBindingHandles)
+		{
+			EnhancedInput->RemoveBindingByHandle(BindingHandle);
+		}
 	}
+
+	// 이전 입력 컴포넌트가 이미 제거된 경우에도
+	// 저장된 바인딩 핸들은 반드시 초기화한다.
+	ActiveSkillBindingHandles.Reset();
 
 	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = MovementInputSubsystem.Get())
 	{

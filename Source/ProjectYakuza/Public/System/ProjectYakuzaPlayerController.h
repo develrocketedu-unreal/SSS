@@ -32,6 +32,27 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Input")
 	TObjectPtr<UInputAction> DodgeAction;
 
+	// 액티브 스킬 입력 액션.
+	// 실제 장착 스킬은 GrowthComponent의 슬롯 상태에 따라 결정된다.
+	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
+	TObjectPtr<UInputAction> SkillQAction;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
+	TObjectPtr<UInputAction> SkillWAction;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
+	TObjectPtr<UInputAction> SkillEAction;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
+	TObjectPtr<UInputAction> SkillRAction;
+
+	// 입력 컴포넌트 재설정 및 종료 시
+	// 기존 액티브 스킬 바인딩을 제거하기 위한 핸들이다.
+	TArray<uint32, TInlineAllocator<4>> ActiveSkillBindingHandles;
+
+	// 입력된 슬롯 인덱스를 성장 시스템에 전달한다.
+	void OnActiveSkillPressed(int32 SlotIndex);
+
 	// move input functions
 	void OnMoveStarted();
 	void Move(const FInputActionValue& Value);

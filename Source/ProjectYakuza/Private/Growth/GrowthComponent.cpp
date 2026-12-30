@@ -12,6 +12,8 @@
 #include "Abilities/GameplayAbility.h"
 #include "GameplayAbilitySpec.h"
 #include "AbilitySystem/AugmentTags.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
+#include "Kismet/GameplayStatics.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "GameplayEffect.h"
 #include "GameFramework/Actor.h"
@@ -383,6 +385,106 @@ bool UGrowthComponent::HasEmptyActiveSlot() const
 {
 	// 빈 슬롯이 하나라도 있으면 신규 액티브를 장착할 수 있다.
 	return ActiveSlots.Contains(NAME_None);
+}
+
+bool UGrowthComponent::TryActivateActiveSlot(int32 SlotIndex)
+{
+	// 증강 선택 처리 중이거나 게임이 일시정지된 상태에서는
+	// 액티브 스킬을 발동하지 않는다.
+	if (bSelectingAugment || UGameplayStatics::IsGamePaused(this))
+	{
+		return false;
+	}
+
+	// 기존 슬롯 조회 함수를 재사용한다.
+	// 잘못된 인덱스와 빈 슬롯은 NAME_None을 반환한다.
+	const FName AugmentId = GetActiveSlot(SlotIndex);
+
+	if (AugmentId.IsNone())
+	{
+		return false;
+	}
+
+	// 장착 정보만 남아 있는 잘못된 상태에서
+	// 스킬이 실행되는 것을 방지한다.
+	const int32 CurrentRank = GetAugmentRank(AugmentId);
+
+	if (CurrentRank <= 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid active skill rank: %s | Slot=%d"), *AugmentId.ToString(), SlotIndex);
+
+		return false;
+	}
+
+	// 증강 획득 시 저장한 GameplayAbility 핸들을 조회한다.
+	// 액티브 스킬을 발동할 때마다 새로 지급하지 않는다.
+	const FGameplayAbilitySpecHandle* Handle = GrantedAbilities.Find(AugmentId);
+
+	// 핸들이 없거나 유효하지 않으면 발동을 중단한다.
+	if (!Handle || !Handle->IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Active ability handle not found: %s | Slot=%d"),
+			*AugmentId.ToString(), SlotIndex);
+
+		return false;
+	}
+
+	// Ability 실행 도중 컨테이너가 변경되더라도
+	// 기존 Map 내부의 포인터에 의존하지 않도록 핸들을 복사한다.
+	const FGameplayAbilitySpecHandle AbilityHandle = *Handle;
+
+	// 액티브 증강 지급 시 사용한 기존 ASC를 조회한다.
+	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+	if (!IsValid(ASC))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Active skill ASC not found: %s"), *AugmentId.ToString());
+
+		return false;
+	}
+
+	// 저장된 핸들이 실제 ASC에도 존재하는지 확인한다.
+	const FGameplayAbilitySpec* Spec = ASC->FindAbilitySpecFromHandle(AbilityHandle);
+
+	// 제거 예정이거나 다른 시스템에서 지급한 Ability는
+	// 성장 시스템의 액티브 스킬로 실행하지 않는다.
+	if (!Spec || !IsValid(Spec->Ability) || Spec->SourceObject.Get() != this || Spec->PendingRemove ||
+		Spec->RemoveAfterActivation)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid active ability spec: %s | Slot=%d"),
+			*AugmentId.ToString(), SlotIndex);
+
+		return false;
+	}
+
+	// 성장 시스템의 보유 단계와 GAS의 강화 단계가
+	// 서로 다른 상태에서는 실행을 중단한다.
+	if (Spec->Level != CurrentRank)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Active ability rank mismatch: %s | Rank=%d | Level=%d"),
+			*AugmentId.ToString(), CurrentRank, Spec->Level);
+
+		return false;
+	}
+
+	// 기존 프로젝트에서 사용하는 캐릭터 상태 태그를 재사용한다.
+	// 사망 및 기절 상태에서는 액티브 스킬 입력을 차단한다.
+	if (ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead) ||
+		ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned))
+	{
+		return false;
+	}
+
+	// 기존에 지급된 GameplayAbility의 발동을 요청한다.
+	// 개별 쿨타임, 비용 및 추가 발동 조건은 GAS에서 처리한다.
+	const bool bActivated = ASC->TryActivateAbility(AbilityHandle, false);
+
+	// 쿨타임 등으로 인한 발동 실패는 정상적인 게임 동작이므로
+	// 일반 경고 대신 상세 로그로 기록한다.
+	UE_LOG(LogTemp, Verbose, TEXT("[Growth] Active skill: %s | Slot=%d | Rank=%d | Activated=%s"),
+		*AugmentId.ToString(),SlotIndex,CurrentRank,bActivated ? TEXT("True") : TEXT("False"));
+
+	return bActivated;
 }
 
 int32 UGrowthComponent::PickEmptyActiveSlot(FRandomStream& Random) const
