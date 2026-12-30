@@ -25,6 +25,8 @@ bool UYakuzaPlayerMovementComponent::MoveUpdatedComponentImpl(const FVector& Del
 
 	float Radius, HalfHeight;
 	Capsule->GetScaledCapsuleSize(Radius, HalfHeight);
+	// Mass는 물리 바디가 없으므로 Actor 캡슐과 동일한 이동 필터를 직접 적용한다.
+	const bool bPassNormals = (Capsule->GetMoveIgnoreMask() & EnemyCollision::DodgePassMask) != 0;
 	bool bMoved = false;
 	double TimeLeft = 1.;
 	// 밀집 구간에서 반복을 제한하고, 미끄러질 때마다 바뀐 경로로 이웃과 월드를 다시 검사한다.
@@ -35,7 +37,7 @@ bool UYakuzaPlayerMovementComponent::MoveUpdatedComponentImpl(const FVector& Del
 		EnemySweep::FPlayerContact Contact;
 		Enemies->Visit(Start, Start + Remaining, Radius, [&](auto, const FEnemySimulationFragment& Enemy)
 		{
-			if (Enemy.Health > 0)
+			if (Enemy.Health > 0 && !(bPassNormals && EnemyCollision::CanDodgeThrough(Enemy.EnemyRank)))
 			{
 				Contact.Consider(Start - Enemy.Transform.GetLocation(), Remaining,
 					Radius + Enemy.Radius, HalfHeight + Enemy.HalfHeight);

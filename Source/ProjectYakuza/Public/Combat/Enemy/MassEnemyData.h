@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/Enemy/EnemyRank.h"
 #include "Engine/DataAsset.h"
 #include "MassEnemyData.generated.h"
 
@@ -15,6 +16,9 @@ USTRUCT(BlueprintType)
 struct PROJECTYAKUZA_API FMassEnemyDefinition
 {
 	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Stats")
+	EEnemyRank EnemyRank = EEnemyRank::Normal;
 
 	UPROPERTY(EditAnywhere, Category="Stats")
 	float MaxHealth = 100.f;

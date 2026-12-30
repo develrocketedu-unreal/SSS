@@ -78,6 +78,8 @@ struct PROJECTYAKUZA_API FBossSpawnEvent
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Boss")
 	bool bIsFinalBoss = false;
+
+	EEnemyRank GetSpawnRank() const { return bIsFinalBoss ? EEnemyRank::Boss : EEnemyRank::MiniBoss; }
 };
 
 UCLASS(BlueprintType)

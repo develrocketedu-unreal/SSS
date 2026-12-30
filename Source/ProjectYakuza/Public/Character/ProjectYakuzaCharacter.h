@@ -69,6 +69,11 @@ public:
 	float GetCombatAimYawOffset() const;
 	
 private:
+	friend class UGA_Dodge;
+	void CancelDodge();
+	// 회피 속도가 블렌드 스페이스에 들어가지 않도록 시작 직전의 두 입력만 보존한다.
+	TOptional<FVector2f> DodgeAnimationInput;
+
 	UPROPERTY(EditDefaultsOnly, Category="Combat|Damage")
 	TSubclassOf<UGameplayEffect> EnemyDamageEffectClass;
 

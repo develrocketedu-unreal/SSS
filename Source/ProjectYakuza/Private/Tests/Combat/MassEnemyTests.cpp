@@ -12,6 +12,24 @@
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDodgeEnemyRankTest, "ProjectYakuza.Wave.DodgeEnemyRank",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FDodgeEnemyRankTest::RunTest(const FString& Parameters)
+{
+	const FMassEnemyDefinition DefaultEnemy;
+	TestEqual(TEXT("Existing data defaults to Normal"), DefaultEnemy.EnemyRank, EEnemyRank::Normal);
+	TestTrue(TEXT("Normal allows dodge"), EnemyCollision::CanDodgeThrough(EEnemyRank::Normal));
+	TestFalse(TEXT("Elite blocks dodge"), EnemyCollision::CanDodgeThrough(EEnemyRank::Elite));
+	FBossSpawnEvent Event;
+	TestEqual(TEXT("Intermediate event"), Event.GetSpawnRank(), EEnemyRank::MiniBoss);
+	TestFalse(TEXT("MiniBoss blocks dodge"), EnemyCollision::CanDodgeThrough(Event.GetSpawnRank()));
+	Event.bIsFinalBoss = true;
+	TestEqual(TEXT("Final event"), Event.GetSpawnRank(), EEnemyRank::Boss);
+	TestFalse(TEXT("Boss blocks dodge"), EnemyCollision::CanDodgeThrough(Event.GetSpawnRank()));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyAttackPlaybackTest, "ProjectYakuza.Wave.AttackPlayback",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 

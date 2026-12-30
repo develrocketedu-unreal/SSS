@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/Enemy/EnemyRank.h"
 #include "Mass/EntityElementTypes.h"
 #include "EnemySimulationFragment.generated.h"
 
@@ -26,6 +27,7 @@ struct FEnemySimulationFragment : public FMassFragment
 	float Health = 0;
 	float MaxHealth = 0;
 	float AttackPower = 0;
+	EEnemyRank EnemyRank = EEnemyRank::Normal;
 	bool bCanAttack = false;
 	float AttackRange = 0.f;
 	float AttackInterval = 1.f;
