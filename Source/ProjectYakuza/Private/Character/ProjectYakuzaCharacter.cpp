@@ -75,7 +75,22 @@ void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	if (DodgeAnimationInput.IsSet() && (GetBaseAttributeSet()->GetHealth() <= 0.f
+		|| GetAbilitySystemComponent()->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead)
+		|| GetAbilitySystemComponent()->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned)))
+	{
+		CancelDodge();
+	}
 	UpdateCombatRotation();
+}
+
+void AProjectYakuzaCharacter::CancelDodge()
+{
+	if (DodgeAnimationInput.IsSet())
+	{
+		const FGameplayTagContainer DodgeTags(ProjectGameplayTags::Ability_Dodge);
+		GetAbilitySystemComponent()->CancelAbilities(&DodgeTags);
+	}
 }
 
 bool AProjectYakuzaCharacter::CanReceiveEnemyDamage() const
@@ -172,6 +187,7 @@ void AProjectYakuzaCharacter::NotifyControllerChanged()
 	
 	if (!GetController() || !IsLocallyControlled())
 	{
+		CancelDodge();
 		StopAutoAttack();
 
 		return;
@@ -184,6 +200,7 @@ void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	TargetingComponent->OnTargetAcquired().RemoveAll(this);
 	bAutoAttackReady = false;
+	CancelDodge();
 
 	StopAutoAttack();
 	
@@ -204,11 +221,15 @@ bool AProjectYakuzaCharacter::IsCombatAiming() const
 
 float AProjectYakuzaCharacter::GetCombatMoveSpeed() const
 {
-	return static_cast<float>(GetVelocity().Size2D());
+	return DodgeAnimationInput.IsSet() ? DodgeAnimationInput->X : static_cast<float>(GetVelocity().Size2D());
 }
 
 float AProjectYakuzaCharacter::GetCombatMoveDirection() const
 {
+	if (DodgeAnimationInput.IsSet())
+	{
+		return DodgeAnimationInput->Y;
+	}
 	const FVector Velocity = GetVelocity();
 
 	if (Velocity.SizeSquared2D() <= FMath::Square(1.0))

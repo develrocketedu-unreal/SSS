@@ -4,6 +4,10 @@ namespace ProjectGameplayTags
 {
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(State_Dead, "State.Dead", "Character is dead.");
 	UE_DEFINE_GAMEPLAY_TAG_COMMENT(State_Stunned, "State.Stunned", "Character is stunned.");
+	UE_DEFINE_GAMEPLAY_TAG(State_Dodging, "State.Dodging");
+	UE_DEFINE_GAMEPLAY_TAG(State_Invulnerable, "State.Invulnerable");
+	UE_DEFINE_GAMEPLAY_TAG(Ability_Dodge, "Ability.Dodge");
+	UE_DEFINE_GAMEPLAY_TAG(Cooldown_Dodge, "Cooldown.Dodge");
 
 	UE_DEFINE_GAMEPLAY_TAG(Effect_Damage, "Effect.Damage");
 	UE_DEFINE_GAMEPLAY_TAG(Effect_Heal, "Effect.Heal");
