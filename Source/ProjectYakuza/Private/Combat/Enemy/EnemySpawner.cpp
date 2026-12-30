@@ -31,6 +31,11 @@ bool FEnemyMovementSettings::IsValid() const
 	const auto Positive = [](float Value) { return FMath::IsFinite(Value) && Value > 0.f; };
 	const auto NonNegative = [](float Value) { return FMath::IsFinite(Value) && Value >= 0.f; };
 	return Positive(PreferredStepLength) && MaxMovementSteps >= 1 && NonNegative(GroundClearance)
+		&& NonNegative(FacingStopSpeed) && NonNegative(FacingStartSpeed) && FacingStartSpeed >= FacingStopSpeed
+		&& Positive(TurnRate) && NonNegative(SurroundRadius) && Positive(SlotRefreshInterval)
+		&& NonNegative(SlotSpacing) && MaxSlotCandidates >= 1
+		&& NonNegative(AvoidanceLookAhead) && NonNegative(AvoidanceWeight)
+		&& NonNegative(MinProgressRatio) && MinProgressRatio <= 1.f && Positive(StuckRetryInterval)
 		&& NonNegative(CornerClearanceRatio) && Positive(EdgeInset) && Positive(ProjectionHalfHeight)
 		&& Positive(StepSearchExtent) && Positive(CornerSearchExtent) && Positive(EdgeSearchExtent)
 		&& MaxPathQueriesPerFrame >= 1 && NonNegative(DirectRefreshInterval)

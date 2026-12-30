@@ -24,6 +24,13 @@ struct FEnemySimulationFragment : public FMassFragment
 	FVector Velocity = FVector::ZeroVector;
 	FVector Waypoint = FVector::ZeroVector;
 	float Repath = 0;
+	// 플레이어 기준 상대 좌표를 예약해 플레이어 회전과 개별 프레임에 종속되지 않게 한다.
+	FVector2D ApproachOffset = FVector2D::ZeroVector;
+	float SlotRefresh = 0.f;
+	float StuckTime = 0.f;
+	int8 AvoidanceSide = 0;
+	bool bDirectPath = false;
+	bool bFacingMovement = false;
 	float Health = 0;
 	float MaxHealth = 0;
 	float AttackPower = 0;

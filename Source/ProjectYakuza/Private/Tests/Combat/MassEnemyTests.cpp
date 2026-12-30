@@ -4,6 +4,7 @@
 #include "Combat/Enemy/EnemyAttackProcessor.h"
 #include "Combat/Enemy/EnemyAttackPlayback.h"
 #include "Combat/Enemy/EnemySimulationFragment.h"
+#include "Combat/Enemy/EnemySteering.h"
 #include <limits>
 #include "Combat/Enemy/EnemyNavigation.h"
 #include "Combat/Wave/StageWaveData.h"
@@ -11,6 +12,39 @@
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyCrowdSteeringTest, "ProjectYakuza.Wave.CrowdSteering",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEnemyCrowdSteeringTest::RunTest(const FString& Parameters)
+{
+	FEnemyMovementSettings Settings;
+	FEnemySimulationFragment E;
+	E.Transform = FTransform::Identity;
+	E.Velocity = FVector(-0.001, 0., 0.);
+	EnemySteering::UpdateFacing(E, FVector::RightVector, false, Settings, 1.f);
+	TestTrue(TEXT("Contact noise preserves facing"), E.Transform.GetRotation().IsIdentity());
+	E.Velocity = FVector::RightVector * 180.;
+	EnemySteering::UpdateFacing(E, FVector::RightVector, false, Settings, 0.1f);
+	TestTrue(TEXT("Turn rate bounds yaw"), FMath::IsNearlyEqual(E.Transform.Rotator().Yaw, 36., 0.001));
+	E.Velocity = FVector::RightVector * 8.;
+	EnemySteering::UpdateFacing(E, FVector::RightVector, false, Settings, 0.1f);
+	TestTrue(TEXT("Keep turning above stop threshold"), E.bFacingMovement);
+	E.Action = EEnemyActionState::Recovery;
+	const FQuat Locked = E.Transform.GetRotation();
+	EnemySteering::UpdateFacing(E, FVector::ForwardVector, true, Settings, 1.f);
+	TestTrue(TEXT("Recovery holds facing"), E.Transform.GetRotation().Equals(Locked));
+	TestEqual(TEXT("Eight capsules fit"), EnemySteering::SlotCount(114., 42., Settings), 8);
+	TestTrue(TEXT("Larger capsules need more space"), EnemySteering::SlotCount(114., 55., Settings) < 8);
+	E.ApproachOffset = FVector2D(-114., 0.);
+	const FVector Dir = EnemySteering::ApproachDirection(FVector(150., 0., 0.), E.ApproachOffset, 1);
+	TestTrue(TEXT("Tangent avoids center"), FMath::IsNearlyEqual(Dir.Y * 150., 114., 0.001));
+	EnemySteering::StopChase(E);
+	TestTrue(TEXT("Target loss resets steering"), E.ApproachOffset.IsZero() && E.Velocity.IsZero() && !E.bFacingMovement);
+	Settings.FacingStopSpeed = Settings.FacingStartSpeed + 1.f;
+	TestFalse(TEXT("Reject inverted thresholds"), Settings.IsValid());
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDodgeEnemyRankTest, "ProjectYakuza.Wave.DodgeEnemyRank",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

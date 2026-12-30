@@ -485,9 +485,13 @@ void UMassEnemySubsystem::Tick(float DeltaTime)
 		{
 			Deleted.Add(Pair.Key);
 		}
-		else if (Pair.Value.Mesh.IsValid() && (!Enemy->Velocity.IsZero() || Enemy->IsAttacking()))
+		else if (Pair.Value.Mesh.IsValid())
 		{
-			Pair.Value.Mesh->SetWorldTransform(Pair.Value.Offset * Enemy->Transform);
+			const FTransform Pose = Pair.Value.Offset * Enemy->Transform;
+			if (!Pair.Value.Mesh->GetComponentTransform().Equals(Pose))
+			{
+				Pair.Value.Mesh->SetWorldTransform(Pose);
+			}
 		}
 	}
 	for (auto Entity : Deleted)

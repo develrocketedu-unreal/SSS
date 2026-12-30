@@ -1,12 +1,13 @@
 #include "Combat/Enemy/EnemyChaseProcessor.h"
 
 #include "Combat/Enemy/EnemySimulationFragment.h"
+#include "Combat/Enemy/EnemySteering.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
 
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "Character/ProjectYakuzaCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Combat/Enemy/EnemyNavigation.h"
-#include "GameFramework/Character.h"
-#include "Kismet/GameplayStatics.h"
 #include "MassExecutionContext.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
@@ -36,6 +37,7 @@ namespace
 		{
 			// 다음 경유점을 재사용하고, 직선 이동이 막혀 경로 탐색이 필요할 때만 프레임 예산을 쓴다.
 			const bool bBlocked = Nav.Raycast(Feet, Target.Location, Hit, Nav.GetDefaultQueryFilter());
+			E.bDirectPath = !bBlocked;
 			FNavLocation Edge;
 			bRecovering = bBlocked && EnemyNavigation::SameXY(Feet, Hit)
 				&& Nav.ProjectPoint(Feet, Edge, EnemyNavigation::SearchExtent(Settings.EdgeSearchExtent, Settings))
@@ -92,16 +94,79 @@ namespace
 		return true;
 	}
 
+	// 접근 방향에서 가까운 순으로 양쪽을 확인한다. 플레이어의 시선은 배치에 사용하지 않는다.
+	FVector2D SelectApproach(UWorld& World, const ANavigationData& Nav, const UMassEnemySubsystem& System,
+		FMassEntityHandle Entity, const FEnemySimulationFragment& E, const FEnemyMovementSettings& Settings,
+		const FVector& Goal, const FVector& Feet, double Ring, int32 Side)
+	{
+		struct FClaim
+		{
+			FVector2D Offset;
+			double SeparationSquared;
+		};
+		TArray<FClaim, TInlineAllocator<16>> Claims;
+		System.Visit(Goal, Goal, Settings.SurroundRadius, [&](auto Other, const auto& Neighbor)
+		{
+			const FVector Relative = Neighbor.Transform.GetLocation() - Goal;
+			if (Other == Entity || FMath::Abs(Relative.Z - Neighbor.HalfHeight - Settings.GroundClearance) > Neighbor.HalfHeight
+				|| Relative.SizeSquared2D() > FMath::Square(double(Settings.SurroundRadius)))
+			{
+				return;
+			}
+			const double Separation = E.Radius + Neighbor.Radius + Settings.SlotSpacing;
+			if (Neighbor.IsAttacking() || Relative.Size2D() <= Ring + Neighbor.Radius - E.Radius + Settings.SlotSpacing)
+			{
+				Claims.Add({FVector2D(Relative), Separation * Separation});
+			}
+			else if (!Neighbor.ApproachOffset.IsZero())
+			{
+				Claims.Add({Neighbor.ApproachOffset, Separation * Separation});
+			}
+		});
+
+		const int32 Count = EnemySteering::SlotCount(Ring, E.Radius, Settings);
+		const double Arc = 2. * UE_DOUBLE_PI / Count;
+		const FVector Relative = Feet - Goal;
+		const int32 Nearest = FMath::RoundToInt(FMath::Atan2(Relative.Y, Relative.X) / Arc);
+		// 유효한 예약은 재사용한다. 플레이어가 지나쳐 반대편이 된 예약은 해제한다.
+		const bool bKeep = !E.ApproachOffset.IsZero() && FVector2D::DotProduct(E.ApproachOffset, FVector2D(Relative)) > 0.;
+		for (int32 I = bKeep ? -1 : 0; I < Count; ++I)
+		{
+			const int32 Shift = ((I + 1) / 2) * (I % 2 ? Side : -Side);
+			const double Angle = (Nearest + Shift) * Arc;
+			const FVector2D Candidate = I < 0 ? E.ApproachOffset : FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * Ring;
+			if (Claims.ContainsByPredicate([&](const FClaim& Claim)
+				{ return (Claim.Offset - Candidate).SizeSquared() < Claim.SeparationSquared; }))
+			{
+				continue;
+			}
+			const FVector Point = Goal + FVector(Candidate, 0.);
+			FNavLocation Slot;
+			FVector Hit;
+			if (Nav.ProjectPoint(Point, Slot, EnemyNavigation::SearchExtent(Settings.StepSearchExtent, Settings))
+				&& EnemyNavigation::SameXY(Point, Slot.Location)
+				&& !Nav.Raycast(Feet, Slot.Location, Hit, Nav.GetDefaultQueryFilter())
+				&& !World.LineTraceTestByObjectType(Slot.Location + FVector::UpVector * E.HalfHeight,
+					Goal + FVector::UpVector * E.HalfHeight, FCollisionObjectQueryParams(ECC_WorldStatic)))
+			{
+				return Candidate;
+			}
+		}
+		return FVector2D::ZeroVector;
+	}
+
 	bool TryMoveStep(UWorld& World, const ANavigationData& Nav, const UMassEnemySubsystem& System,
 		FMassEntityHandle Entity, FEnemySimulationFragment& E, const FEnemyMovementSettings& Settings,
-		const FVector& Offset, double Step, NavNodeRef RecoveryNode, FVector& Destination)
+		const FVector& Offset, const FVector& Direction, bool bQueued, double Step, NavNodeRef RecoveryNode, FVector& Destination)
 	{
 		const FVector P = E.Transform.GetLocation();
 		const FVector Feet = P - Offset;
-		const FVector Direction = (E.Waypoint - Feet).GetSafeNormal2D();
 		FVector Hit;
-		// 이웃을 파고드는 이동 성분만 줄이고 접선 방향은 남긴다.
-		FVector Delta = Direction * Step;
+		const FVector Right(-Direction.Y, Direction.X, 0.);
+		// 빈자리가 없는 후열은 좌우로 추월을 시도하지 않고 접촉면을 따라 간격만 좁힌다.
+		const double LookAhead = E.bDirectPath && !bQueued ? Settings.AvoidanceLookAhead : 0.;
+		double Pressure = 0.;
+		double PreferredSide = 0.;
 		struct FPlaneLimit
 		{
 			FVector Normal;
@@ -109,21 +174,45 @@ namespace
 		};
 		// 인라인 용량은 할당 최적화일 뿐 이웃 수를 제한하지 않는다.
 		TArray<FPlaneLimit, TInlineAllocator<12>> Limits;
-		System.Visit(P, P, E.Radius + Step, [&](auto Other, const auto& Neighbor)
+		System.Visit(P, P, E.Radius + FMath::Max(Step, LookAhead), [&](auto Other, const auto& Neighbor)
 		{
 			const FVector Gap = P - Neighbor.Transform.GetLocation();
 			if (Other == Entity || FMath::Abs(Gap.Z) > E.HalfHeight + Neighbor.HalfHeight)
 			{
 				return;
 			}
-			const double Clearance = Gap.Size2D() - E.Radius - Neighbor.Radius;
+			const double Width = E.Radius + Neighbor.Radius;
+			const double Clearance = Gap.Size2D() - Width;
+			if (LookAhead > 0. && Clearance < LookAhead && Gap.Dot(Direction) < 0.)
+			{
+				const double Lateral = Gap.Dot(Right) / Width;
+				const double Weight = (1. - FMath::Abs(Lateral)) * (1. - FMath::Max(0., Clearance) / LookAhead);
+				if (Weight > Pressure)
+				{
+					Pressure = Weight;
+					PreferredSide = Lateral;
+				}
+			}
 			if (Clearance < Step)
 			{
 				const FVector Normal = Gap.GetSafeNormal2D();
 				Limits.Add({ Normal, FMath::Max(0., Clearance) });
-				Delta += Normal * FMath::Max(0., -Delta.Dot(Normal) - Limits.Last().Gap);
 			}
 		});
+		// 같은 장애물 앞에서 매 프레임 좌우가 뒤집히지 않도록 진행 가능한 동안 선택을 유지한다.
+		if (Pressure > 0. && E.AvoidanceSide == 0)
+		{
+			E.AvoidanceSide = FMath::IsNearlyZero(PreferredSide) ? (Entity.Index % 2 ? 1 : -1) : FMath::Sign(PreferredSide);
+		}
+		else if (Pressure == 0.)
+		{
+			E.AvoidanceSide = 0;
+		}
+		FVector Delta = (Direction + Right * (Pressure * E.AvoidanceSide * Settings.AvoidanceWeight)).GetSafeNormal2D() * Step;
+		for (const auto& Limit : Limits)
+		{
+			Delta += Limit.Normal * FMath::Max(0., -Delta.Dot(Limit.Normal) - Limit.Gap);
+		}
 		// 다음 이웃을 피하면서 앞선 제한을 넘을 수 있어 전체 이동을 다시 모든 제한에 맞춘다.
 		double Fraction = 1;
 		for (const auto& Limit : Limits)
@@ -180,14 +269,22 @@ namespace
 void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context)
 {
 	UWorld* World = Context.GetWorld();
-	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(World, 0);
+	auto* System = World->GetSubsystem<UMassEnemySubsystem>();
+	auto* Player = System->GetAttackTarget();
 	auto* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
-	if (!IsValid(Player) || !Navigation || Context.GetDeltaTimeSeconds() <= 0.f)
+	if (!Player || !Navigation || !Player->GetBaseAttributeSet() || Player->GetBaseAttributeSet()->GetHealth() <= 0.f
+		|| Context.GetDeltaTimeSeconds() <= 0.f)
 	{
+		Query.ForEachEntityChunk(Context, [](FMassExecutionContext& Chunk)
+		{
+			for (auto& Enemy : Chunk.GetMutableFragmentView<FEnemySimulationFragment>())
+			{
+				EnemySteering::StopChase(Enemy);
+			}
+		});
 		return;
 	}
 
-	auto* System = World->GetSubsystem<UMassEnemySubsystem>();
 	const FVector Goal = Player->GetActorLocation() - FVector(0, 0, Player->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 	const float PlayerRadius = Player->GetCapsuleComponent()->GetScaledCapsuleRadius();
 	const float Dt = Context.GetDeltaTimeSeconds();
@@ -205,11 +302,13 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			// 준비와 회복 중에는 경로 탐색, 이웃 회피, 위치와 방향 갱신을 모두 보류한다.
 			if (E.IsAttacking())
 			{
+				EnemySteering::StopChase(E);
 				continue;
 			}
 			const ANavigationData* Nav = E.Nav.Get();
 			if (!Nav || E.Health <= 0)
 			{
+				EnemySteering::StopChase(E);
 				continue;
 			}
 			const auto Entity = Chunk.GetEntity(I);
@@ -222,12 +321,17 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 			const FNavLocation& Target = Goals.FindChecked(Nav);
 			if (!Target.HasNodeRef())
 			{
+				EnemySteering::StopChase(E);
 				continue;
 			}
 			const FVector Start = E.Transform.GetLocation();
 			const FVector Offset(0, 0, E.HalfHeight + Settings.GroundClearance);
 			const double StopDistance = PlayerRadius + E.Radius + E.AcceptanceRadius;
 			E.Repath -= Dt;
+			E.SlotRefresh -= Dt;
+			bool bWaiting = false;
+			bool bQueued = false;
+			FVector Intended = FVector::ZeroVector;
 			double DistanceLeft = double(E.Speed) * Dt;
 			for (int32 StepsLeft = Settings.MaxMovementSteps; StepsLeft > 0 && DistanceLeft > UE_SMALL_NUMBER; --StepsLeft)
 			{
@@ -236,23 +340,56 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 				const bool bSameFloor = FMath::Abs(Feet.Z - Goal.Z) < E.HalfHeight;
 				if (bSameFloor && Gap <= UE_KINDA_SMALL_NUMBER)
 				{
+					EnemySteering::ClearApproach(E);
+					bWaiting = true;
 					break;
 				}
 
 				NavNodeRef RecoveryNode = FNavLocation().NodeRef;
 				if (!UpdateWaypoint(this, *Navigation, *Nav, Target, Feet, Settings, E, PathBudget, RecoveryNode))
 				{
+					EnemySteering::ClearApproach(E);
 					break;
 				}
 
 				const double ToWaypoint = FVector::Dist2D(Feet, E.Waypoint);
+				Intended = (E.Waypoint - Feet).GetSafeNormal2D();
+				bQueued = false;
+				if (E.bDirectPath && bSameFloor && Gap + StopDistance <= Settings.SurroundRadius)
+				{
+					const int32 Side = E.AvoidanceSide ? E.AvoidanceSide : (Entity.Index % 2 ? 1 : -1);
+					if (E.SlotRefresh <= 0.f)
+					{
+						E.ApproachOffset = SelectApproach(*World, *Nav, *System, Entity, E, Settings, Goal, Feet, StopDistance, Side);
+						E.SlotRefresh = Settings.SlotRefreshInterval;
+					}
+					if (!E.ApproachOffset.IsZero())
+					{
+						Intended = EnemySteering::ApproachDirection(Feet - Goal, E.ApproachOffset, Side);
+					}
+					else
+					{
+						bQueued = true;
+						Intended = (Goal - Feet).GetSafeNormal2D();
+					}
+				}
+				else
+				{
+					E.ApproachOffset = FVector2D::ZeroVector;
+					E.SlotRefresh = 0.f;
+				}
 				double Step = FMath::Min(EnemyNavigation::NextStep(DistanceLeft, StepsLeft, Settings), ToWaypoint);
+				if (bQueued)
+				{
+					Step = FMath::Min(Step, Gap - E.Radius * 2. - Settings.SlotSpacing);
+				}
 				if (bSameFloor && EnemyNavigation::SameXY(E.Waypoint, Target.Location))
 				{
 					Step = FMath::Min(Step, Gap);
 				}
 				FVector Destination;
-				if (Step <= UE_SMALL_NUMBER || !TryMoveStep(*World, *Nav, *System, Entity, E, Settings, Offset, Step, RecoveryNode, Destination))
+				if (Step <= UE_SMALL_NUMBER || !TryMoveStep(*World, *Nav, *System, Entity, E, Settings,
+					Offset, Intended, bQueued, Step, RecoveryNode, Destination))
 				{
 					break;
 				}
@@ -269,10 +406,22 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 
 			// 애니메이션에는 마지막 구간이 아닌 프레임 전체의 실제 변위를 전달한다.
 			E.Velocity = (E.Transform.GetLocation() - Start) / Dt;
-			if (!E.Velocity.IsNearlyZero())
+			if (!bWaiting && !bQueued && !Intended.IsNearlyZero() && E.Velocity.Dot(Intended) < E.Speed * Settings.MinProgressRatio)
 			{
-				E.Transform.SetRotation(E.Velocity.GetSafeNormal2D().Rotation().Quaternion());
+				E.StuckTime += Dt;
+				if (E.StuckTime >= Settings.StuckRetryInterval)
+				{
+					const int8 PreviousSide = E.AvoidanceSide;
+					EnemySteering::ClearApproach(E);
+					E.AvoidanceSide = -PreviousSide;
+					E.Repath = 0.f;
+				}
 			}
+			else
+			{
+				E.StuckTime = 0.f;
+			}
+			EnemySteering::UpdateFacing(E, Goal - E.Transform.GetLocation(), bWaiting || bQueued, Settings, Dt);
 		}
 	});
 }
