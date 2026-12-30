@@ -10,6 +10,35 @@
 
 namespace
 {
+	/**
+	 * 음수가 아닌 두 횟수를 안전하게 합산한다.
+	 *
+	 * 추가 탄환 수와 관통 횟수 계산에 공통으로 사용한다.
+	 * 계산에 실패하면 기존 출력값을 유지한다.
+	 */
+	bool CombineCount(int32 Current, int32 Incoming, int32& OutValue)
+	{
+		// 탄환 수와 관통 횟수는 음수가 될 수 없다.
+		if (Current < 0 || Incoming < 0)
+		{
+			return false;
+		}
+
+		// int32 덧셈 과정에서 발생할 수 있는 오버플로를 방지한다.
+		const int64 Combined = static_cast<int64>(Current) + static_cast<int64>(Incoming);
+
+		// 최종 결과가 int32의 표현 범위를 초과하면 실패한다.
+		if (Combined > static_cast<int64>(MAX_int32))
+		{
+			return false;
+		}
+
+		// 모든 검증을 통과한 경우에만 결과를 반영한다.
+		OutValue = static_cast<int32>(Combined);
+
+		return true;
+	}
+
 	// 단일 공격에서 생성 가능한 최대 투사체 수.
 	// 비정상적인 데이터로 인한 과도한 메모리 할당과
 	// 대량 투사체 생성을 방지한다.
@@ -287,30 +316,6 @@ bool FWeaponMods::TryCombine(const FWeaponMods& Other)
 	// 기존 무기 개조 결과를 변경하지 않는다.
 	FWeaponMods Result;
 
-	// 추가 탄환 수 및 관통 횟수의 합산을 공통 처리한다.
-	// int32 범위를 초과하는 연산을 방지하기 위해
-	// int64로 변환한 후 합산한다.
-	const auto CombineCount = [](int32 Current, int32 Incoming, int32& OutValue)
-	{
-		// 음수 입력값은 허용하지 않는다.
-		if (Current < 0 || Incoming < 0)
-		{
-			return false;
-		}
-
-		const int64 Combined = static_cast<int64>(Current) + static_cast<int64>(Incoming);
-
-		// int32로 안전하게 변환 가능한 범위인지 확인한다.
-		if (Combined > static_cast<int64>(MAX_int32))
-		{
-			return false;
-		}
-
-		OutValue = static_cast<int32>(Combined);
-
-		return true;
-	};
-
 	// 추가 탄환 수와 관통 횟수를 각각 합산한다.
 	if (!CombineCount(ExtraProjectiles, Other.ExtraProjectiles, Result.ExtraProjectiles)
 		|| !CombineCount(PierceCount, Other.PierceCount, Result.PierceCount))
@@ -398,6 +403,13 @@ bool FWeaponMods::TryApplyToProjectile(const FProjectileSpawnParams& BaseParams,
 	// 계산 도중 실패하더라도 기존 출력값이 변경되지 않도록
 	// 원본 발사 데이터를 복사하여 임시 결과를 구성한다.
 	FProjectileSpawnParams Result = BaseParams;
+
+	// 투사체의 기본 관통 횟수와 무기 개조 관통 횟수를 합산한다.
+	// 음수 또는 오버플로 발생 시 기존 발사 수치를 변경하지 않는다.
+	if (!CombineCount(BaseParams.PierceCount, PierceCount, Result.PierceCount))
+	{
+		return false;
+	}
 
 	// 피해량, 탄속 및 충돌 반경에 각각의 개조 배율을 적용한다.
 	Result.Damage = BaseParams.Damage * DamageMultiplier;

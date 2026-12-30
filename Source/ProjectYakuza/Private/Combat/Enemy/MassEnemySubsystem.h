@@ -43,7 +43,16 @@ public:
 	void Visit(const FVector& Start, const FVector& End, float Radius,
 		TFunctionRef<void(FMassEntityHandle, const FEnemySimulationFragment&)> Callback) const;
 	FMassEntityHandle Sweep(const FVector& Start, const FVector& End, float Radius, double Before) const;
-	void Damage(FMassEntityHandle Entity, float Amount);
+
+	/**
+	 * 활성 상태인 Mass 적에게 피해를 적용한다.
+	 *
+	 * 실제 체력이 감소한 경우에만 성공을 반환한다.
+	 * 사망 처리 및 경험치 오브 생성은 기존 방식을 유지한다.
+	 *
+	 * @return 피해 적용 성공 여부
+	 */
+	bool Damage(FMassEntityHandle Entity, float Amount);
 
 private:
 	friend class UEnemyChaseProcessor;

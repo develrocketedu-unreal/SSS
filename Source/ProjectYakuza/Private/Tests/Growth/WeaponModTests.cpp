@@ -160,6 +160,9 @@ namespace WeaponModTest
 
 		bPassed &= Test.TestEqual(Label + TEXT(" - 충돌 반경"), Actual.CollisionRadius, Expected.CollisionRadius);
 
+		// 무기 개조 적용 후 관통 횟수가 예상한 값과 일치하는지 확인한다.
+		bPassed &= Test.TestEqual(Label + TEXT(" - 관통 횟수"), Actual.PierceCount, Expected.PierceCount);
+
 		bPassed &= Test.TestEqual(Label + TEXT(" - 피해량"), Actual.Damage, Expected.Damage);
 
 		return bPassed;
@@ -179,6 +182,10 @@ namespace WeaponModTest
 		Original.LifeTime = 3.0f;
 		Original.Damage = 55.0f;
 		Original.CollisionRadius = 12.0f;
+
+		// 실패 시 기존 관통 횟수까지 보존되는지 확인하기 위해
+		// 기본값과 구분되는 임의의 값을 설정한다.
+		Original.PierceCount = 7;
 
 		FProjectileSpawnParams Result = Original;
 
@@ -1559,10 +1566,11 @@ bool FWeaponModProjectilePreservationTest::RunTest(const FString& Parameters)
 	Mods.RangeMultiplier = 0.5f;
 	Mods.RadiusMultiplier = 1.5f;
 
-	// 이후 단계에서 별도로 처리할 발사 및 관통 관련 수치이다.
-	// 현재 함수의 단일 투사체 수치 계산에 영향을 주면 안 된다.
+	// 추가 탄환 수와 확산각은 발사 방향 생성 단계에서 처리한다.
 	Mods.ExtraProjectiles = 4;
 	Mods.SpreadAngle = 60.0f;
+
+	// 관통 횟수는 개별 투사체 발사 데이터에 반영되어야 한다.
 	Mods.PierceCount = 2;
 
 	FProjectileSpawnParams Expected = Original;
@@ -1571,6 +1579,9 @@ bool FWeaponModProjectilePreservationTest::RunTest(const FString& Parameters)
 	Expected.Speed = 3600.0f;
 	Expected.LifeTime = 0.5f;
 	Expected.CollisionRadius = 12.0f;
+
+	// 100회 반복 계산하더라도 관통 횟수가 누적되지 않아야 한다.
+	Expected.PierceCount = 2;
 
 	FProjectileSpawnParams Result;
 
@@ -2592,6 +2603,133 @@ bool FWeaponModProjectileDamageInvalidTest::RunTest(const FString& Parameters)
 	}
 
 	AddInfo(FString::Printf(TEXT("[ProjectileDamageInvalid] Cases=%d | Passed=%s"),CaseCount,bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 기본 투사체의 관통 횟수와 무기 개조 관통 횟수가
+ * 정상적으로 합산되는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectilePierceTest,"ProjectYakuza.Growth.WeaponMod.ProjectilePierce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWeaponModProjectilePierceTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 관통 횟수 계산에 필요한 입력값과 기대 결과를 정의한다.
+	struct FPierceCase
+	{
+		const TCHAR* Name;
+		int32 BasePierce;
+		int32 ModPierce;
+		int32 ExpectedPierce;
+	};
+
+	// 기본 상태, 무기 자체 관통, 증강 관통,
+	// 복합 합산 및 int32 최대 경계값을 검증한다.
+	const FPierceCase Cases[] =
+	{
+		{ TEXT("Default"), 0, 0, 0 },
+		{ TEXT("BaseOnly"), 2, 0, 2 },
+		{ TEXT("ModOnly"), 0, 3, 3 },
+		{ TEXT("Combined"), 2, 3, 5 },
+		{ TEXT("MaxBoundary"), MAX_int32 - 1, 1, MAX_int32 }
+	};
+
+	for (const FPierceCase& Case : Cases)
+	{
+		// 기존 테스트용 투사체 생성 헬퍼를 재사용한다.
+		FProjectileSpawnParams Base = WeaponModTest::MakeProjectileParams();
+
+		Base.PierceCount = Case.BasePierce;
+
+		// 관통 이외의 개조 수치는 기본값을 유지한다.
+		FWeaponMods Mods;
+		Mods.PierceCount = Case.ModPierce;
+
+		// 기존 발사 데이터에서 관통 횟수만 변경되어야 한다.
+		FProjectileSpawnParams Expected = Base;
+		Expected.PierceCount = Case.ExpectedPierce;
+
+		FProjectileSpawnParams Result;
+
+		// 정상적인 입력값은 계산에 성공해야 한다.
+		if (!TestTrue(FString::Printf(TEXT("%s - 관통 계산 성공"), Case.Name),
+			Mods.TryApplyToProjectile(Base, Result)))
+		{
+			bPassed = false;
+			continue;
+		}
+
+		// 관통 횟수와 기존 투사체 수치를 함께 검증한다.
+		bPassed &= WeaponModTest::VerifyProjectileParams(*this, Case.Name, Result, Expected);
+
+		// 계산 과정에서 원본 관통 횟수가 변경되면 안 된다.
+		bPassed &= TestEqual(FString::Printf(TEXT("%s - 원본 관통 유지"), Case.Name),
+			Base.PierceCount,Case.BasePierce);
+	}
+
+	AddInfo(FString::Printf(TEXT("[ProjectilePierce] Cases=%d | Passed=%s"),
+		static_cast<int32>(UE_ARRAY_COUNT(Cases)),bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 잘못된 관통 횟수와 정수 오버플로를 차단하고
+ * 계산 실패 시 기존 출력 데이터가 보존되는지 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModProjectilePierceInvalidTest,"ProjectYakuza.Growth.WeaponMod.ProjectilePierceInvalid",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FWeaponModProjectilePierceInvalidTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+
+	// 실패해야 하는 기본 관통 횟수와 개조 관통 횟수이다.
+	struct FInvalidPierceCase
+	{
+		const TCHAR* Name;
+		int32 BasePierce;
+		int32 ModPierce;
+	};
+
+	const FInvalidPierceCase Cases[] =
+	{
+		// 기본 투사체의 관통 횟수가 음수인 경우.
+		{ TEXT("NegativeBase"), -1, 0 },
+
+		// 무기 개조 관통 횟수가 음수인 경우.
+		{ TEXT("NegativeMod"), 0, -1 },
+
+		// 합산 결과가 양수여도 음수 입력 자체를 차단해야 한다.
+		{ TEXT("NegativeOffset"), -1, 5 },
+
+		// 합산 결과가 int32 최대 범위를 초과하는 경우.
+		{ TEXT("Overflow"), MAX_int32, 1 },
+
+		// 양쪽 입력값이 모두 최대값인 경우.
+		{ TEXT("DoubleMax"), MAX_int32, MAX_int32 }
+	};
+
+	for (const FInvalidPierceCase& Case : Cases)
+	{
+		FProjectileSpawnParams Base = WeaponModTest::MakeProjectileParams();
+
+		Base.PierceCount = Case.BasePierce;
+
+		FWeaponMods Mods;
+		Mods.PierceCount = Case.ModPierce;
+
+		// 기존 실패 검증 헬퍼를 재사용하여 계산 거부와
+		// 기존 출력 데이터 보존을 동시에 확인한다.
+		bPassed &= WeaponModTest::VerifyProjectileFailure(*this, Case.Name, Mods, Base);
+	}
+
+	AddInfo(FString::Printf(TEXT("[ProjectilePierceInvalid] Cases=%d | Passed=%s"),
+		static_cast<int32>(UE_ARRAY_COUNT(Cases)),bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
 }
