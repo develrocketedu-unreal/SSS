@@ -60,7 +60,8 @@ private:
 	void HandleActorsInitialized(const FActorsInitializedParams& Params);
 	void HandleWorldBeginPlay();
 	void HandleWorldBeginTearDown(UWorld* World);
-	void ObserveCombatManager(UWorld& World);
+	void ApplyCombatEntryUpgrades(UWorld& World, bool bAllowRetry);
+	bool ObserveCombatManager(UWorld& World);
 	void StopObservingWorld();
 
 	UFUNCTION()
@@ -73,6 +74,8 @@ private:
 	TSoftObjectPtr<UWorld> CombatMap;
 
 	ELevelFlowState State = ELevelFlowState::Unavailable;
+	bool bReturnToLobbyOnCombatEnd = false;
+	bool bRetryLobbyUpgradesWhenReady = false;
 	TWeakObjectPtr<UWorld> ObservedWorld;
 	TWeakObjectPtr<ACombatManager> ObservedCombatManager;
 	FDelegateHandle ActorsInitializedHandle;

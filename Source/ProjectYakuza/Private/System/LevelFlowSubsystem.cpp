@@ -5,7 +5,9 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
+#include "Lobby/LobbyPermanentUpgrades.h"
 #include "Misc/PackageName.h"
 #include "ProjectYakuza.h"
 #include "UObject/Package.h"
@@ -171,13 +173,28 @@ void ULevelFlowSubsystem::HandleWorldBeginPlay()
 		return;
 	}
 
+	// 월드 시작 처리와 영구 강화 적용은 새 월드마다 한 번만 실행한다.
+	World->OnWorldBeginPlay.Remove(WorldBeginPlayHandle);
+	WorldBeginPlayHandle.Reset();
+
 	const ELevelFlowState PreviousState = State;
 	SetState(GetStateForWorld(*World));
+	if (State != ELevelFlowState::InGame)
+	{
+		return;
+	}
 
 	// Tests may open the combat map directly. Only a run requested from the lobby returns automatically.
-	if (PreviousState == ELevelFlowState::LoadingCombat && State == ELevelFlowState::InGame)
+	bReturnToLobbyOnCombatEnd = PreviousState == ELevelFlowState::LoadingCombat;
+	ApplyCombatEntryUpgrades(*World, true);
+	if (!bReturnToLobbyOnCombatEnd && !bRetryLobbyUpgradesWhenReady)
 	{
-		ObserveCombatManager(*World);
+		return;
+	}
+	if (!ObserveCombatManager(*World) && bRetryLobbyUpgradesWhenReady)
+	{
+		bRetryLobbyUpgradesWhenReady = false;
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Could not retry lobby upgrades. Combat will use the existing stats."));
 	}
 }
 
@@ -193,32 +210,82 @@ void ULevelFlowSubsystem::HandleWorldBeginTearDown(UWorld* World)
 	}
 }
 
-void ULevelFlowSubsystem::ObserveCombatManager(UWorld& World)
+void ULevelFlowSubsystem::ApplyCombatEntryUpgrades(UWorld& World, bool bAllowRetry)
+{
+	using LobbyPermanentUpgrades::EApplyResult;
+	bRetryLobbyUpgradesWhenReady = false;
+	APawn* const Player = UGameplayStatics::GetPlayerPawn(&World, 0);
+	const EApplyResult Result = IsValid(Player)
+		? LobbyPermanentUpgrades::ApplyToPlayer(*Player)
+		: EApplyResult::PlayerNotReady;
+	switch (Result)
+	{
+	case EApplyResult::Applied:
+	case EApplyResult::NoUpgrades:
+		return;
+	case EApplyResult::PlayerNotReady:
+		if (bAllowRetry)
+		{
+			bRetryLobbyUpgradesWhenReady = true;
+			UE_LOG(LogProjectYakuza, Log, TEXT("Waiting to retry lobby upgrades when the combat player is ready."));
+			return;
+		}
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Player was still not ready for lobby upgrades at combat start. Using the existing stats."));
+		return;
+	case EApplyResult::DataUnavailable:
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Lobby upgrade data is unavailable. Combat will use the existing stats."));
+		return;
+	case EApplyResult::NoAuthority:
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Player has no authority to apply lobby upgrades. Using the existing stats."));
+		return;
+	}
+}
+
+bool ULevelFlowSubsystem::ObserveCombatManager(UWorld& World)
 {
 	TActorIterator<ACombatManager> Managers(&World);
 	if (!Managers)
 	{
-		UE_LOG(LogProjectYakuza, Warning, TEXT("Automatic lobby return found no CombatManager in '%s'."), *World.GetName());
-		return;
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Level flow found no CombatManager in '%s'."), *World.GetName());
+		return false;
 	}
 
 	ACombatManager* const Manager = *Managers;
 	++Managers;
 	if (Managers)
 	{
-		UE_LOG(LogProjectYakuza, Warning, TEXT("Automatic lobby return found multiple CombatManagers in '%s'."), *World.GetName());
-		return;
+		UE_LOG(LogProjectYakuza, Warning, TEXT("Level flow found multiple CombatManagers in '%s'."), *World.GetName());
+		return false;
 	}
 
 	ObservedCombatManager = Manager;
 	Manager->OnCombatStateChanged.AddUniqueDynamic(this, &ThisClass::HandleCombatStateChanged);
 	HandleCombatStateChanged(Manager->GetCombatState());
+	return true;
 }
 
 void ULevelFlowSubsystem::HandleCombatStateChanged(ECombatRunState CombatState)
 {
-	if (State != ELevelFlowState::InGame
-		|| (CombatState != ECombatRunState::Completed && CombatState != ECombatRunState::Failed))
+	if (State != ELevelFlowState::InGame)
+	{
+		return;
+	}
+
+	if (CombatState == ECombatRunState::Running && bRetryLobbyUpgradesWhenReady)
+	{
+		bRetryLobbyUpgradesWhenReady = false;
+		if (UWorld* const World = ObservedWorld.Get())
+		{
+			ApplyCombatEntryUpgrades(*World, false);
+		}
+		return;
+	}
+	if (CombatState != ECombatRunState::Completed && CombatState != ECombatRunState::Failed)
+	{
+		return;
+	}
+	bRetryLobbyUpgradesWhenReady = false;
+	if (!bReturnToLobbyOnCombatEnd)
 	{
 		return;
 	}
@@ -233,6 +300,8 @@ void ULevelFlowSubsystem::HandleCombatStateChanged(ECombatRunState CombatState)
 
 void ULevelFlowSubsystem::StopObservingWorld()
 {
+	bReturnToLobbyOnCombatEnd = false;
+	bRetryLobbyUpgradesWhenReady = false;
 	if (ACombatManager* Manager = ObservedCombatManager.Get())
 	{
 		Manager->OnCombatStateChanged.RemoveDynamic(this, &ThisClass::HandleCombatStateChanged);
