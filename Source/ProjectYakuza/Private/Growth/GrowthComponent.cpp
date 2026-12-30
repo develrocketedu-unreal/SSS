@@ -66,6 +66,10 @@ namespace
 UGrowthComponent::UGrowthComponent()
 {
 	PrimaryComponentTick.bCanEverTick = false;
+
+	// 모든 액티브 슬롯을 빈 상태로 초기화한다.
+	// 슬롯 인덱스를 유지하기 위해 초기화 이후 배열 크기를 변경하지 않는다.
+	ActiveSlots.Init(NAME_None, ActiveSlotCount);
 }
 
 int32 UGrowthComponent::GetRequiredXP() const
@@ -348,6 +352,71 @@ int32 UGrowthComponent::GetAugmentRank(FName AugmentId) const
 {
 	// 보유하지 않은 증강은 0단계로 처리한다.
 	return AugmentRanks.FindRef(AugmentId);
+}
+
+FName UGrowthComponent::GetActiveSlot(int32 SlotIndex) const
+{
+	// 잘못된 인덱스로 배열에 접근하는 것을 방지한다.
+	if (!ActiveSlots.IsValidIndex(SlotIndex))
+	{
+		return NAME_None;
+	}
+
+	// 빈 슬롯은 초기화된 NAME_None을 그대로 반환한다.
+	return ActiveSlots[SlotIndex];
+}
+
+int32 UGrowthComponent::FindActiveSlot(FName AugmentId) const
+{
+	// NAME_None은 빈 슬롯을 의미하므로
+	// 실제 장착된 증강으로 검색하지 않는다.
+	if (AugmentId.IsNone())
+	{
+		return INDEX_NONE;
+	}
+
+	// 미장착 상태라면 IndexOfByKey가 INDEX_NONE을 반환한다.
+	return ActiveSlots.IndexOfByKey(AugmentId);
+}
+
+bool UGrowthComponent::HasEmptyActiveSlot() const
+{
+	// 빈 슬롯이 하나라도 있으면 신규 액티브를 장착할 수 있다.
+	return ActiveSlots.Contains(NAME_None);
+}
+
+int32 UGrowthComponent::PickEmptyActiveSlot(FRandomStream& Random) const
+{
+	// 최대 슬롯 개수가 고정되어 있으므로
+	// 빈 슬롯 후보를 인라인 저장해 불필요한 힙 할당을 방지한다.
+	TArray<int32, TInlineAllocator<ActiveSlotCount>> EmptySlots;
+
+	// 기존에 장착된 액티브 슬롯은 후보에서 제외한다.
+	for (int32 Index = 0; Index < ActiveSlots.Num(); ++Index)
+	{
+		if (ActiveSlots[Index].IsNone())
+		{
+			EmptySlots.Add(Index);
+		}
+	}
+
+	// 모든 슬롯이 사용 중이면 난수를 소비하지 않는다.
+	if (EmptySlots.IsEmpty())
+	{
+		return INDEX_NONE;
+	}
+
+	// 빈 슬롯이 하나뿐이면 해당 슬롯을 그대로 사용한다.
+	if (EmptySlots.Num() == 1)
+	{
+		return EmptySlots[0];
+	}
+
+	// 비어 있는 슬롯 중 하나를 동일한 확률로 선택한다.
+	const int32 RandomIndex =
+		Random.RandRange(0, EmptySlots.Num() - 1);
+
+	return EmptySlots[RandomIndex];
 }
 
 bool UGrowthComponent::TryGetCardData(FName AugmentId, FAugmentCardData& OutCardData) const

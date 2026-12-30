@@ -120,6 +120,32 @@ public:
 	int32 GetAugmentRank(FName AugmentId) const;
 
 	/**
+	 * 지정한 액티브 슬롯에 장착된 증강 ID를 반환한다.
+	 *
+	 * @param SlotIndex 조회할 슬롯 인덱스
+	 * @return 장착된 증강 ID. 빈 슬롯 또는 유효하지 않은 인덱스는 NAME_None
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Active")
+	FName GetActiveSlot(int32 SlotIndex) const;
+
+	/**
+	 * 지정한 액티브 증강이 장착된 슬롯을 찾는다.
+	 *
+	 * @param AugmentId 조회할 증강 ID
+	 * @return 장착된 슬롯 인덱스. 미장착 상태는 INDEX_NONE
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Active")
+	int32 FindActiveSlot(FName AugmentId) const;
+
+	/**
+	 * 신규 액티브 스킬을 장착할 빈 슬롯이 있는지 확인한다.
+	 *
+	 * @return 빈 슬롯이 하나 이상 존재하면 true
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Active")
+	bool HasEmptyActiveSlot() const;
+
+	/**
 	 * 현재 보유 중인 무기 개조 증강의 최종 계산 결과를 반환한다.
 	 *
 	 * 데이터테이블 조회 및 강화 단계별 재계산을 수행하지 않고
@@ -216,6 +242,12 @@ private:
 	// 외부에서 제거된 GameplayAbility의 오래된 핸들 복구 검증
 	friend class FAugmentStaleAbilityHandleTest;
 
+	// 액티브 슬롯 초기화, 조회 및 포화 상태 검증
+	friend class FAugmentActiveSlotStateTest;
+
+	// 빈 슬롯 무작위 선택 및 난수 독립성 검증
+	friend class FAugmentActiveSlotRandomTest;
+
 	// 무기 개조 재계산 및 캐싱 테스트의 공통 환경 구성
 	friend struct FWeaponModTestContext;
 
@@ -263,6 +295,16 @@ private:
 	UPROPERTY(Transient)
 	TMap<FName, FGameplayAbilitySpecHandle> GrantedAbilities;
 
+	// 액티브 스킬 슬롯별 증강 ID.
+	// 인덱스 0~3은 기본 입력 Q, W, E, R에 대응한다.
+	// 빈 슬롯은 NAME_None으로 유지한다.
+	//
+	// 강화 단계와 Ability 핸들은 기존 보유 데이터를 재사용한다.
+	// 진화 및 스킬 교체 시에도 슬롯 위치를 유지할 수 있도록
+	// 배열 원소를 제거하거나 자동 정렬하지 않는다.
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Active")
+	TArray<FName> ActiveSlots;
+
 	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
 	bool bSelectingAugment = false;
 
@@ -299,6 +341,17 @@ private:
 	 * 최대 강화 단계 도달 여부를 검사한다.
 	 */
 	bool CanOfferAugment(FName AugmentId, const FAugmentRow& Row) const;
+
+	/**
+	 * 현재 비어 있는 액티브 슬롯 중 하나를 동일한 확률로 선택한다.
+	 *
+	 * 슬롯 배정 후보만 결정하며 실제 장착 상태는 변경하지 않는다.
+	 * 지급 실패 시 난수 상태를 복구할 수 있도록 전달받은 스트림을 사용한다.
+	 *
+	 * @param Random 슬롯 선택에 사용할 난수 스트림
+	 * @return 선택된 슬롯 인덱스. 빈 슬롯이 없으면 INDEX_NONE
+	 */
+	int32 PickEmptyActiveSlot(FRandomStream& Random) const;
 
 	/**
 	* 대체 보상 후보로 사용할 수 있는지 검사한다.
@@ -412,6 +465,15 @@ private:
 	// 레벨업 1회당 제공하는 증강 후보 개수.
 	static constexpr int32 OfferCount = 3;
 
+	// 플레이어가 동시에 장착할 수 있는 액티브 스킬 슬롯 개수.
+	// 실제 입력 키는 PlayerController와 Enhanced Input에서 관리한다.
+	static constexpr int32 ActiveSlotCount = 4;
+
 	// 증강 추첨 전용 난수 스트림. 전투 및 몬스터 스폰 등의 난수 사용과 분리. 현재는 동일한 테스트 결과를 재현하기 위해 고정 시드를 사용.
 	FRandomStream AugmentRandom{12345};
+
+	// 신규 액티브의 빈 슬롯 배정에 사용하는 전용 난수 스트림.
+	// 슬롯 배정이 이후 증강 후보 및 등급 추첨 결과에 영향을 주지 않도록 분리한다.
+	// 개발 중에는 동일한 테스트 결과를 재현하기 위해 고정 시드를 사용한다.
+	FRandomStream SlotRandom{67890};
 };

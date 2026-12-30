@@ -1265,6 +1265,243 @@ bool FAugmentCardDataTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+/**
+ * 액티브 슬롯 초기화 및 조회 기능을 검증한다.
+ *
+ * 실제 GA 지급 없이 슬롯 데이터만 구성하여
+ * 성장 컴포넌트의 슬롯 관리 규칙을 독립적으로 확인한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentActiveSlotStateTest,"ProjectYakuza.Growth.Augment.ActiveSlotState",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentActiveSlotStateTest::RunTest(const FString& Parameters)
+{
+    // 실제 플레이어와 독립적인 테스트용 성장 컴포넌트 생성
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent 생성"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 1. QWER 슬롯이 정확히 4개 생성되어야 한다.
+    // 이후 직접 인덱스에 접근하므로 실패하면 즉시 중단한다.
+    if (!TestEqual(TEXT("액티브 슬롯 개수"), Growth->ActiveSlots.Num(), 4))
+    {
+        return false;
+    }
+
+    // 2. 초기 상태에서는 모든 슬롯이 비어 있어야 한다.
+    for (int32 Index = 0; Index < Growth->ActiveSlots.Num(); ++Index)
+    {
+        TestTrue(FString::Printf(TEXT("초기 빈 슬롯 [%d]"), Index),
+            Growth->GetActiveSlot(Index).IsNone());
+    }
+
+    TestTrue(TEXT("초기 빈 슬롯 존재"), Growth->HasEmptyActiveSlot());
+
+    // 3. 잘못된 슬롯 인덱스 접근을 차단한다.
+    TestTrue(TEXT("음수 인덱스 접근 차단"), Growth->GetActiveSlot(-1).IsNone());
+
+    TestTrue(TEXT("배열 범위 초과 접근 차단"), Growth->GetActiveSlot(4).IsNone());
+
+    // 4. NAME_None을 실제로 장착된 스킬로 검색하지 않는다.
+    TestEqual(TEXT("빈 증강 ID 검색 차단"), Growth->FindActiveSlot(NAME_None), INDEX_NONE);
+
+    // 실제 스킬 에셋에 의존하지 않는 테스트용 ID
+    const FName SkillA(TEXT("TestActiveA"));
+    const FName SkillB(TEXT("TestActiveB"));
+    const FName SkillC(TEXT("TestActiveC"));
+    const FName SkillD(TEXT("TestActiveD"));
+
+    // 5. Q와 E 슬롯에 스킬이 장착된 상태를 구성한다.
+    Growth->ActiveSlots[0] = SkillA;
+    Growth->ActiveSlots[2] = SkillB;
+
+    TestEqual(TEXT("Q 슬롯 조회"), Growth->GetActiveSlot(0), SkillA);
+
+    TestEqual(TEXT("E 슬롯 조회"), Growth->GetActiveSlot(2), SkillB);
+
+    TestEqual(TEXT("장착된 스킬 위치 검색"), Growth->FindActiveSlot(SkillB), 2);
+
+    TestEqual(TEXT("미장착 스킬 검색"), Growth->FindActiveSlot(SkillC), INDEX_NONE);
+
+    TestTrue(TEXT("일부 슬롯 사용 중 빈 슬롯 존재"), Growth->HasEmptyActiveSlot());
+
+    // 6. 모든 슬롯이 장착된 상태를 구성한다.
+    Growth->ActiveSlots[1] = SkillC;
+    Growth->ActiveSlots[3] = SkillD;
+
+    TestFalse(TEXT("슬롯 포화 상태 확인"), Growth->HasEmptyActiveSlot());
+
+    // 7. 진화 및 교체를 가정하여 기존 슬롯 하나만 비운다.
+    // 다른 스킬의 슬롯 위치가 변경되어서는 안 된다.
+    Growth->ActiveSlots[1] = NAME_None;
+
+    TestTrue(TEXT("슬롯 해제 후 빈 슬롯 존재"), Growth->HasEmptyActiveSlot());
+
+    TestEqual(TEXT("기존 E 슬롯 위치 유지"), Growth->FindActiveSlot(SkillB), 2);
+
+    TestEqual(TEXT("기존 R 슬롯 위치 유지"), Growth->FindActiveSlot(SkillD), 3);
+
+    TestEqual(TEXT("슬롯 해제 후 배열 크기 유지"), Growth->ActiveSlots.Num(), 4);
+
+    AddInfo(FString::Printf(TEXT("[ActiveSlotState] Slots=%d | Passed=%s"),
+        Growth->ActiveSlots.Num(), HasAnyErrors() ? TEXT("False") : TEXT("True")));
+
+    return !HasAnyErrors();
+}
+
+/**
+ * 빈 액티브 슬롯의 무작위 선택 규칙을 검증한다.
+ *
+ * 장착된 슬롯 제외, 동일 시드 재현성,
+ * 난수 스트림 독립성 및 슬롯 상태 보존을 확인한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentActiveSlotRandomTest,"ProjectYakuza.Growth.Augment.ActiveSlotRandom",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentActiveSlotRandomTest::RunTest(const FString& Parameters)
+{
+    TStrongObjectPtr<UGrowthComponent> Growth(NewObject<UGrowthComponent>());
+
+    if (!TestNotNull(TEXT("GrowthComponent 생성"), Growth.Get()))
+    {
+        return false;
+    }
+
+    // 이후 슬롯에 직접 접근하므로 배열 크기를 먼저 확인한다.
+    if (!TestEqual(TEXT("액티브 슬롯 개수"), Growth->ActiveSlots.Num(), 4))
+    {
+        return false;
+    }
+
+    constexpr int32 Seed = 67890;
+    constexpr int32 Rolls = 10000;
+
+    // 실제 증강 후보 추첨용 난수 상태를 기록한다.
+    const int32 AugmentSeedBefore = Growth->AugmentRandom.GetCurrentSeed();
+
+    // 슬롯 배정 확정 전에는 원본 난수 상태를 유지해야 한다.
+    const int32 SlotSeedBefore = Growth->SlotRandom.GetCurrentSeed();
+
+    // 동일한 초기 시드를 사용해 결과 재현성을 검증한다.
+    FRandomStream RandomA(Seed);
+    FRandomStream RandomB(Seed);
+
+    // 1. 모든 슬롯이 비어 있는 상태에서 추첨한다.
+    int32 Counts[4] = {};
+    int32 InvalidCount = 0;
+    int32 MismatchCount = 0;
+
+    for (int32 Roll = 0; Roll < Rolls; ++Roll)
+    {
+        const int32 SlotA = Growth->PickEmptyActiveSlot(RandomA);
+
+        const int32 SlotB = Growth->PickEmptyActiveSlot(RandomB);
+
+        // 동일한 시드와 동일한 상태에서는 같은 슬롯이 선택되어야 한다.
+        if (SlotA != SlotB)
+        {
+            ++MismatchCount;
+        }
+
+        // 잘못된 인덱스는 집계 배열 접근 전에 차단한다.
+        if (!Growth->ActiveSlots.IsValidIndex(SlotA))
+        {
+            ++InvalidCount;
+            continue;
+        }
+
+        ++Counts[SlotA];
+    }
+
+    TestEqual(TEXT("잘못된 슬롯 인덱스 발생 횟수"), InvalidCount, 0);
+
+    TestEqual(TEXT("동일 시드 결과 불일치 횟수"), MismatchCount, 0);
+
+    // 슬롯별 기대 확률은 25%.
+    // 10,000회 기준 ±2%p 범위에서 심각한 편향 여부를 검사한다.
+    for (int32 Index = 0; Index < 4; ++Index)
+    {
+        TestTrue(FString::Printf(TEXT("슬롯 [%d] 추첨 분포 검증"), Index),
+            Counts[Index] >= 2300 && Counts[Index] <= 2700);
+    }
+
+    AddInfo(FString::Printf(TEXT("[ActiveSlotRandom] Rolls=%d | Q=%d | W=%d | E=%d | R=%d"),
+        Rolls, Counts[0], Counts[1], Counts[2], Counts[3]));
+
+    // 2. Q와 E 슬롯이 이미 장착된 상황을 구성한다.
+    Growth->ActiveSlots[0] = FName(TEXT("TestActiveA"));
+    Growth->ActiveSlots[2] = FName(TEXT("TestActiveB"));
+
+    // 슬롯 탐색 함수가 실제 장착 상태를 변경하지 않는지 확인한다.
+    const TArray<FName> SlotsBefore = Growth->ActiveSlots;
+
+    int32 WCount = 0;
+    int32 RCount = 0;
+    int32 OccupiedCount = 0;
+
+    for (int32 Roll = 0; Roll < Rolls; ++Roll)
+    {
+        const int32 Selected =
+            Growth->PickEmptyActiveSlot(RandomA);
+
+        if (Selected == 1)
+        {
+            ++WCount;
+        }
+        else if (Selected == 3)
+        {
+            ++RCount;
+        }
+        else
+        {
+            ++OccupiedCount;
+        }
+    }
+
+    // 장착된 Q와 E 또는 잘못된 인덱스는 선택되면 안 된다.
+    TestEqual(TEXT("장착 슬롯 및 잘못된 슬롯 선택 횟수"), OccupiedCount, 0);
+
+    TestTrue(TEXT("W 슬롯 50% 분포 검증"), WCount >= 4800 && WCount <= 5200);
+
+    TestTrue(TEXT("R 슬롯 50% 분포 검증"), RCount >= 4800 && RCount <= 5200);
+
+    TestTrue(TEXT("슬롯 탐색 후 장착 상태 보존"), Growth->ActiveSlots == SlotsBefore);
+
+    AddInfo(FString::Printf(TEXT("[ActiveSlotRandom] W=%d | R=%d | Invalid=%d"), WCount, RCount, OccupiedCount));
+
+    // 3. R 슬롯만 남은 상태에서는 난수 소비 없이 R을 반환한다.
+    Growth->ActiveSlots[1] = FName(TEXT("TestActiveC"));
+
+    const int32 SingleSlotSeed = RandomA.GetCurrentSeed();
+
+    TestEqual(TEXT("유일한 빈 슬롯 선택"), Growth->PickEmptyActiveSlot(RandomA), 3);
+
+    TestEqual(TEXT("빈 슬롯 1개일 때 난수 상태 유지"), RandomA.GetCurrentSeed(), SingleSlotSeed);
+
+    // 4. 모든 슬롯 사용 중에는 INDEX_NONE을 반환한다.
+    Growth->ActiveSlots[3] = FName(TEXT("TestActiveD"));
+
+    const int32 FullSlotSeed = RandomA.GetCurrentSeed();
+
+    TestEqual(TEXT("슬롯 포화 시 선택 실패"), Growth->PickEmptyActiveSlot(RandomA), INDEX_NONE);
+
+    TestEqual(TEXT("슬롯 포화 시 난수 상태 유지"), RandomA.GetCurrentSeed(), FullSlotSeed);
+
+    // 5. 임시 스트림을 사용한 슬롯 탐색으로
+    // 증강 추첨 및 원본 슬롯 난수 상태가 변경되어서는 안 된다.
+    TestEqual(TEXT("증강 추첨 난수 독립성"), Growth->AugmentRandom.GetCurrentSeed(), AugmentSeedBefore);
+
+    TestEqual(TEXT("원본 슬롯 난수 상태 보존"), Growth->SlotRandom.GetCurrentSeed(), SlotSeedBefore);
+
+    AddInfo(FString::Printf(TEXT("[ActiveSlotRandom] Invalid=%d | Mismatch=%d | Passed=%s"),
+        InvalidCount, MismatchCount, HasAnyErrors() ? TEXT("False") : TEXT("True")));
+
+    return !HasAnyErrors();
+}
+
 #if WITH_EDITOR
 
 /**
