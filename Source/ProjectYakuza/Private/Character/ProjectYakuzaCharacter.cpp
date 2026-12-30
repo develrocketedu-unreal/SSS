@@ -74,23 +74,33 @@ void AProjectYakuzaCharacter::BeginPlay()
 void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	
+	const UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
 
-	if (DodgeAnimationInput.IsSet() && (GetBaseAttributeSet()->GetHealth() <= 0.f
-		|| GetAbilitySystemComponent()->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead)
-		|| GetAbilitySystemComponent()->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned)))
+	if (IsValid(ASC) 
+		&& ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dodging) 
+		&& (GetBaseAttributeSet()->GetHealth() <= 0.f
+		|| ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead)
+		|| ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned)))
 	{
 		CancelDodge();
 	}
+	
 	UpdateCombatRotation();
 }
 
 void AProjectYakuzaCharacter::CancelDodge()
 {
-	if (DodgeAnimationInput.IsSet())
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	
+	if (!IsValid(ASC) || !ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dodging))
 	{
-		const FGameplayTagContainer DodgeTags(ProjectGameplayTags::Ability_Dodge);
-		GetAbilitySystemComponent()->CancelAbilities(&DodgeTags);
+		return;
 	}
+	
+	const FGameplayTagContainer DodgeTags(ProjectGameplayTags::Ability_Dodge);
+
+	ASC->CancelAbilities(&DodgeTags);
 }
 
 bool AProjectYakuzaCharacter::CanReceiveEnemyDamage() const
