@@ -1457,6 +1457,119 @@ bool FAugmentPassiveAbilityValidationTest::RunTest(const FString& Parameters)
     return bPassed;
 }
 
+// 실제 액티브 스킬 제작 전까지 기존 구체 GameplayAbility를
+// 액티브 증강 데이터 구조 검증용으로 재사용한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAugmentActiveAbilityValidationTest, "ProjectYakuza.Growth.Augment.ActiveAbilityValidation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAugmentActiveAbilityValidationTest::RunTest(const FString& Parameters)
+{
+    UClass* ValidAbility = LoadClass<UGameplayAbility>(nullptr,
+        TEXT("/Game/Game/AbilitySystem/Abilities/GA_BasicFire_Player.GA_BasicFire_Player_C"));
+
+    if (!TestNotNull(TEXT("구체 GameplayAbility 로드"), ValidAbility))
+    {
+        return false;
+    }
+
+    // 테스트 대상이 실제 구체 클래스인지 확인한다.
+    if (!TestFalse(TEXT("구체 GA의 추상 클래스 여부"),
+        ValidAbility->HasAnyClassFlags(CLASS_Abstract)))
+    {
+        return false;
+    }
+
+    // 프로젝트의 기존 추상 GameplayAbility 클래스를 이용한다.
+    UClass* AbstractAbility = UGA_BasicFire::StaticClass();
+
+    if (!TestTrue(TEXT("추상 GA 검증 대상 확인"),
+        AbstractAbility->HasAnyClassFlags(CLASS_Abstract)))
+    {
+        return false;
+    }
+
+    // GA와 GE의 동시 지정 오류 검증에 사용한다.
+    UClass* PassiveEffect = LoadClass<UGameplayEffect>(nullptr,
+        TEXT("/Game/Game/Gameplay/Growth/Effects/GE_AttackSpeed_Boost.GE_AttackSpeed_Boost_C"));
+
+    if (!TestNotNull(TEXT("패시브 GE 로드"), PassiveEffect))
+    {
+        return false;
+    }
+
+    // 액티브 증강 검증에 사용할 정상 데이터를 구성한다.
+    FAugmentRow ValidRow = AugmentTest::MakeValidationRow();
+
+    ValidRow.Kind = EAugmentKind::Active;
+    ValidRow.AbilityClass = ValidAbility;
+
+    bool bPassed = true;
+
+    // 1. 구체 GameplayAbility가 지정된 액티브는 허용한다.
+    bPassed &= AugmentTest::VerifyValidation(*this, TEXT("정상 액티브 증강"), ValidRow, EDataValidationResult::Valid, 0);
+
+    // 2. 지급할 GameplayAbility가 없는 액티브는 차단한다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.AbilityClass = nullptr;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("액티브 GA 누락 차단"),
+            Row, EDataValidationResult::Invalid, 1, TEXT("AbilityClass:"));
+    }
+
+    // 3. 추상 GameplayAbility의 직접 지급을 차단한다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.AbilityClass = AbstractAbility;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("액티브 추상 GA 차단"),
+            Row, EDataValidationResult::Invalid, 1, TEXT("AbilityClass:"));
+    }
+
+    // 4. 액티브 증강 행에 별도의 GE를 지정할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.EffectClass = PassiveEffect;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("액티브 GE 직접 지정 차단"),
+            Row, EDataValidationResult::Invalid, 1, TEXT("Active:"));
+    }
+
+    // 5. GE 없이 SetByCaller 수치 태그를 지정할 수 없다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.MagnitudeTag = AugmentTags::AttackSpeedMultiplier;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("액티브 MagnitudeTag 지정 차단"),
+            Row, EDataValidationResult::Invalid, 1, TEXT("MagnitudeTag:"));
+    }
+
+    // 6. 일반 추첨에 등장하지 않는 히든 진화 스킬은 허용한다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.Source = EAugmentSource::Evolution;
+        Row.Weight = 0.0f;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("진화 전용 액티브 허용"),
+            Row, EDataValidationResult::Valid, 0);
+    }
+
+    // 7. GA 누락과 GE 오등록을 동시에 검출한다.
+    {
+        FAugmentRow Row = ValidRow;
+        Row.AbilityClass = nullptr;
+        Row.EffectClass = PassiveEffect;
+
+        bPassed &= AugmentTest::VerifyValidation(*this, TEXT("액티브 복합 오류 검출"),
+            Row, EDataValidationResult::Invalid, 2);
+    }
+
+    AddInfo(FString::Printf(TEXT("[ActiveAbilityValidation] Cases=7 | Passed=%s"),
+        bPassed ? TEXT("True") : TEXT("False")));
+
+    return bPassed;
+}
+
 /**
  * 조건부 패시브 증강을 최초 획득했을 때
  * GameplayAbility가 정상적으로 지급되는지 검증한다.
@@ -1520,7 +1633,7 @@ bool FAugmentPassiveAbilityGrantTest::RunTest(const FString& Parameters)
     }
 
     // 성장 시스템에 지급 핸들이 저장되었는지 확인한다.
-    const FGameplayAbilitySpecHandle* Handle = Growth->PassiveAbilities.Find(Id);
+    const FGameplayAbilitySpecHandle* Handle = Growth->GrantedAbilities.Find(Id);
 
     if (!TestNotNull(TEXT("Ability 핸들 저장"), Handle))
     {
@@ -1547,7 +1660,7 @@ bool FAugmentPassiveAbilityGrantTest::RunTest(const FString& Parameters)
     // 성장 시스템 상태가 정상적으로 변경되었는지 검증한다.
     TestEqual(TEXT("증강 강화 단계"), Growth->GetAugmentRank(Id), 1);
 
-    TestEqual(TEXT("저장된 Ability 핸들 개수"),Growth->PassiveAbilities.Num(), 1);
+    TestEqual(TEXT("저장된 Ability 핸들 개수"),Growth->GrantedAbilities.Num(), 1);
 
     TestEqual(TEXT("ASC에 등록된 Ability 개수"),ASC->GetActivatableAbilities().Num(), 1);
 
@@ -1624,7 +1737,7 @@ bool FAugmentPassiveAbilityUpgradeTest::RunTest(const FString& Parameters)
             return false;
         }
 
-        const FGameplayAbilitySpecHandle* Handle = Growth->PassiveAbilities.Find(Id);
+        const FGameplayAbilitySpecHandle* Handle = Growth->GrantedAbilities.Find(Id);
 
         if (!TestNotNull(TEXT("지급 핸들 조회"), Handle))
         {
@@ -1657,7 +1770,7 @@ bool FAugmentPassiveAbilityUpgradeTest::RunTest(const FString& Parameters)
         // 같은 Ability가 여러 개 지급되는 상황을 방지한다.
         TestEqual(TEXT("Ability 중복 지급 방지"),ASC->GetActivatableAbilities().Num(), 1);
 
-        TestEqual(TEXT("저장된 핸들 개수 유지"),Growth->PassiveAbilities.Num(), 1);
+        TestEqual(TEXT("저장된 핸들 개수 유지"),Growth->GrantedAbilities.Num(), 1);
 
         TestEqual(TEXT("선택권 정상 차감"),Growth->GetPendingChoices(), 0);
 
@@ -1767,7 +1880,7 @@ bool FAugmentExternalAbilityTest::RunTest(const FString& Parameters)
     const TArray<FName> OriginalOffers = Growth->CurrentOffers;
 
     // 중복 지급 방어 로직에서 발생하는 경고를 1회 예상한다.
-    AddExpectedMessagePlain(TEXT("[Growth] Passive ability already granted: TestExternalAbility"),
+    AddExpectedMessagePlain(TEXT("[Growth] Augment ability already granted: TestExternalAbility"),
         ELogVerbosity::Warning,EAutomationExpectedMessageFlags::Contains,1);
 
     // 이미 외부에서 지급된 Ability이므로 선택에 실패해야 한다.
@@ -1791,7 +1904,7 @@ bool FAugmentExternalAbilityTest::RunTest(const FString& Parameters)
     // 성장 시스템에는 획득 기록이 남지 않아야 한다.
     TestEqual(TEXT("증강 강화 단계 미등록"),Growth->GetAugmentRank(Id),0);
 
-    TestEqual(TEXT("외부 Ability 핸들 등록 방지"),Growth->PassiveAbilities.Num(),0);
+    TestEqual(TEXT("외부 Ability 핸들 등록 방지"),Growth->GrantedAbilities.Num(),0);
 
     // 지급 실패로 인한 선택권 손실을 방지한다.
     TestEqual(TEXT("선택권 보존"),Growth->GetPendingChoices(),1);
@@ -1863,7 +1976,7 @@ bool FAugmentStaleAbilityHandleTest::RunTest(
         return false;
     }
 
-    const FGameplayAbilitySpecHandle* FoundHandle = Growth->PassiveAbilities.Find(Id);
+    const FGameplayAbilitySpecHandle* FoundHandle = Growth->GrantedAbilities.Find(Id);
 
     if (!TestNotNull(TEXT("최초 지급 핸들 조회"),FoundHandle))
     {
@@ -1893,7 +2006,7 @@ bool FAugmentStaleAbilityHandleTest::RunTest(
     TestEqual(TEXT("외부 제거 이후 ASC Ability 개수"),ASC->GetActivatableAbilities().Num(),0);
 
     // 오래된 핸들이 성장 컴포넌트에 남은 상태인지 확인한다.
-    TestTrue(TEXT("오래된 핸들 보관 상태 재현"),Growth->PassiveAbilities.FindRef(Id) == OldHandle);
+    TestTrue(TEXT("오래된 핸들 보관 상태 재현"),Growth->GrantedAbilities.FindRef(Id) == OldHandle);
 
     TestEqual(TEXT("외부 제거 이후 증강 단계 유지"),Growth->GetAugmentRank(Id),1);
 
@@ -1907,7 +2020,7 @@ bool FAugmentStaleAbilityHandleTest::RunTest(
     }
 
     // 4. 새롭게 발급된 Ability 핸들을 조회한다.
-    const FGameplayAbilitySpecHandle* NewHandle = Growth->PassiveAbilities.Find(Id);
+    const FGameplayAbilitySpecHandle* NewHandle = Growth->GrantedAbilities.Find(Id);
 
     if (!TestNotNull(TEXT("새로운 Ability 핸들 저장"),NewHandle))
     {
@@ -1938,7 +2051,7 @@ bool FAugmentStaleAbilityHandleTest::RunTest(
 
     TestEqual(TEXT("복구 이후 Ability 중복 지급 방지"),ASC->GetActivatableAbilities().Num(),1);
 
-    TestEqual(TEXT("오래된 핸들 정리"),Growth->PassiveAbilities.Num(),1);
+    TestEqual(TEXT("오래된 핸들 정리"),Growth->GrantedAbilities.Num(),1);
 
     TestEqual(TEXT("복구 이후 선택권 차감"),Growth->GetPendingChoices(),0);
 
@@ -2070,6 +2183,8 @@ bool FAugmentWeaponModValidationTest::RunTest(const FString& Parameters)
 
     return bPassed;
 }
+
+
 
 /**
  * 증강 데이터에서 참조하는 무기 개조 데이터테이블의

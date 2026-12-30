@@ -256,11 +256,12 @@ private:
 	UPROPERTY(Transient)
 	TMap<FName, FActiveGameplayEffectHandle> ActiveEffects;
 
-	// 조건부 패시브 증강으로 지급한 GameplayAbility의 핸들.
+	// 증강을 통해 지급한 GameplayAbility의 핸들.
 	// Key는 DT_Augment의 RowName.
-	// 동일 증강 재획득 시 기존 Ability의 강화 단계를 갱신한다.
+	// 조건부 패시브와 액티브 스킬의 지급 및 강화를 공통으로 관리한다.
+	// 동일 증강 재획득 시 기존 AbilitySpec의 Level을 갱신한다.
 	UPROPERTY(Transient)
-	TMap<FName, FGameplayAbilitySpecHandle> PassiveAbilities;
+	TMap<FName, FGameplayAbilitySpecHandle> GrantedAbilities;
 
 	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
 	bool bSelectingAugment = false;
@@ -351,18 +352,21 @@ private:
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
 
 	/**
-	 * 조건부 패시브 증강의 GameplayAbility를 지급하거나 강화한다.
+	 * 증강에 연결된 GameplayAbility를 지급하거나 강화한다.
 	 *
-	 * 최초 획득 시 Ability를 지급하고 지급 핸들을 저장한다.
-	 * 중복 획득 시 기존 Ability의 Level만 갱신한다.
+	 * 최초 획득 시 플레이어의 ASC에 Ability를 지급하고
+	 * 지급된 핸들을 증강 ID와 함께 저장한다.
+	 *
+	 * 동일 증강 재획득 시 새로운 Ability를 지급하지 않고
+	 * 기존 AbilitySpec의 Level을 갱신한다.
 	 *
 	 * @param AugmentId 증강 데이터테이블의 RowName
 	 * @param Row 적용할 증강 데이터
 	 * @param NewRank 적용할 강화 단계
-	 * @param ASC 플레이어가 소유한 AbilitySystemComponent
+	 * @param ASC 플레이어의 AbilitySystemComponent
 	 * @return Ability 지급 또는 강화 성공 여부
 	 */
-	bool ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Row,int32 NewRank,UAbilitySystemComponent* ASC);
+	bool GrantOrUpgradeAbility(FName AugmentId, const FAugmentRow& Row, int32 NewRank, UAbilitySystemComponent* ASC);
 
 	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
 	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.

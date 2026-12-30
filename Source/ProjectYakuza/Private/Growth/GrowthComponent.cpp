@@ -1013,7 +1013,7 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 	// 조건부 패시브는 GameplayAbility 지급 및 강화 로직으로 전달한다.
 	if (bHasAbility)
 	{
-		return ApplyPassiveAbility(AugmentId, Row, NewRank, ASC);
+		return GrantOrUpgradeAbility(AugmentId, Row, NewRank, ASC);
 	}
 
 	// 지속형 패시브는 SetByCaller 태그가 필요하다.
@@ -1134,12 +1134,12 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 	return true;
 }
 
-bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Row,int32 NewRank,UAbilitySystemComponent* ASC)
+bool UGrowthComponent::GrantOrUpgradeAbility(FName AugmentId, const FAugmentRow& Row, int32 NewRank, UAbilitySystemComponent* ASC)
 {
     // GameplayAbility 지급 및 강화는 권한을 가진 ASC에서 처리한다.
     if (!IsValid(ASC) || !ASC->IsOwnerActorAuthoritative())
     {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability requires authority: %s"),*AugmentId.ToString());
+        UE_LOG(LogTemp, Warning, TEXT("[Growth] Augment ability requires authority: %s"), *AugmentId.ToString());
 
         return false;
     }
@@ -1147,13 +1147,13 @@ bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Ro
     // 추상 Ability 및 GE 전용 수치 태그가 지정된 데이터를 차단한다.
     if (!Row.AbilityClass || Row.AbilityClass->HasAnyClassFlags(CLASS_Abstract) || Row.MagnitudeTag.IsValid())
     {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive ability data: %s"),*AugmentId.ToString());
+        UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid augment ability data: %s"), *AugmentId.ToString());
 
         return false;
     }
 
     // 동일 증강으로 지급한 기존 Ability가 있는지 확인한다.
-    if (const FGameplayAbilitySpecHandle* ExistingHandle = PassiveAbilities.Find(AugmentId))
+    if (const FGameplayAbilitySpecHandle* ExistingHandle = GrantedAbilities.Find(AugmentId))
     {
         // ASC에 실제로 등록된 Ability 정보를 조회한다.
         FGameplayAbilitySpec* ExistingSpec = ASC->FindAbilitySpecFromHandle(*ExistingHandle);
@@ -1165,7 +1165,7 @@ bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Ro
             if (!IsValid(ExistingSpec->Ability) || ExistingSpec->Ability->GetClass() != Row.AbilityClass.Get() ||
                 ExistingSpec->SourceObject.Get() != this || ExistingSpec->PendingRemove || ExistingSpec->RemoveAfterActivation)
             {
-                UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability mismatch: %s"),*AugmentId.ToString());
+                UE_LOG(LogTemp, Warning, TEXT("[Growth] Augment ability mismatch: %s"), *AugmentId.ToString());
 
                 return false;
             }
@@ -1176,27 +1176,27 @@ bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Ro
             // 변경된 AbilitySpec을 GAS의 복제 대상에 반영한다.
             ASC->MarkAbilitySpecDirty(*ExistingSpec);
 
-            UE_LOG(LogTemp, Log,TEXT("[Growth] Passive ability upgraded: %s | Rank=%d"),*AugmentId.ToString(),NewRank);
+            UE_LOG(LogTemp, Log, TEXT("[Growth] Augment ability upgraded: %s | Rank=%d"), *AugmentId.ToString(), NewRank);
 
             return true;
         }
 
         // 외부 요인으로 제거된 Ability의 오래된 핸들을 정리한다.
-        PassiveAbilities.Remove(AugmentId);
+        GrantedAbilities.Remove(AugmentId);
     }
 
     // 기본 지급 Ability 또는 다른 증강이 같은 클래스를 사용 중이면
     // 중복 지급하거나 외부 Ability를 임의로 강화하지 않는다.
     if (ASC->FindAbilitySpecFromClass(Row.AbilityClass))
     {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability already granted: %s"),*AugmentId.ToString());
+        UE_LOG(LogTemp, Warning, TEXT("[Growth] Augment ability already granted: %s"), *AugmentId.ToString());
 
         return false;
     }
 
-    // 성장 컴포넌트를 지급 출처로 기록한다.
-    // 조건부 패시브는 직접 입력으로 실행하지 않으므로
-    // 별도의 입력 ID를 할당하지 않는다.
+    // 성장 컴포넌트를 Ability 지급 출처로 기록한다.
+    // 액티브 스킬은 슬롯에 연결된 Ability 핸들로 실행하므로
+    // 별도의 GAS 입력 ID를 할당하지 않는다.
     const FGameplayAbilitySpec NewSpec(Row.AbilityClass,NewRank,INDEX_NONE,this);
 
     // 캐릭터가 보유한 기존 ASC에 Ability를 지급한다.
@@ -1205,15 +1205,15 @@ bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Ro
     // 지급 실패 시 강화 단계 및 선택권이 변경되지 않도록 한다.
     if (!NewHandle.IsValid())
     {
-        UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to grant passive ability: %s"),*AugmentId.ToString());
+        UE_LOG(LogTemp, Warning, TEXT("[Growth] Failed to grant augment ability: %s"), *AugmentId.ToString());
 
         return false;
     }
 
-    // 이후 중복 획득 및 강화 처리에 사용할 핸들을 저장한다.
-    PassiveAbilities.Add(AugmentId, NewHandle);
+    // 동일 증강 재획득 시 기존 Ability를 강화할 수 있도록 핸들을 저장한다.
+    GrantedAbilities.Add(AugmentId, NewHandle);
 
-    UE_LOG(LogTemp, Log,TEXT("[Growth] Passive ability granted: %s | Rank=%d"),*AugmentId.ToString(),NewRank);
+    UE_LOG(LogTemp, Log, TEXT("[Growth] Augment ability granted: %s | Rank=%d"), *AugmentId.ToString(), NewRank);
 
     return true;
 }
