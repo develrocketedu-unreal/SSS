@@ -272,3 +272,92 @@ void ProjectileCollision::CollectWorldHits(UWorld& World, const FProjectileData&
 			return IdA < IdB;
 		});
 }
+
+bool ProjectileCollision::TryGetNextHit(const FMassHitList& MassHits,
+	const FWorldHits& WorldHits, FHitCursor& Cursor, FOrderedHit& OutHit)
+{
+	// 기존 GAS 충돌 후보 배열을 참조한다.
+	// 배열 전체를 복사하지 않는다.
+	const FActorHitList& ActorHits = WorldHits.ActorHits;
+
+	// 배열의 마지막 위치와 동일한 인덱스는
+	// 해당 배열의 모든 후보를 소비한 정상적인 상태이다.
+	//
+	// 음수 또는 배열 크기를 초과한 탐색 위치만 차단한다.
+	if (Cursor.MassIndex < 0 || Cursor.MassIndex > MassHits.Num() ||
+		Cursor.ActorIndex < 0 || Cursor.ActorIndex > ActorHits.Num())
+	{
+		return false;
+	}
+
+	// 현재 탐색 위치에 남아 있는 Mass 후보를 조회한다.
+	// 모든 후보를 소비한 경우 nullptr을 사용한다.
+	const FMassHit* MassHit = MassHits.IsValidIndex(Cursor.MassIndex) ? &MassHits[Cursor.MassIndex] : nullptr;
+
+	// 현재 탐색 위치에 남아 있는 GAS 후보를 조회한다.
+	const FActorHit* ActorHit = ActorHits.IsValidIndex(Cursor.ActorIndex) ? &ActorHits[Cursor.ActorIndex] : nullptr;
+
+	// 양쪽 배열의 충돌 후보를 모두 소비했다.
+	if (!MassHit && !ActorHit)
+	{
+		return false;
+	}
+
+	// 비정상적인 월드 충돌 시각은 처리하지 않는다.
+	// 기존 EnemySweep::NoHit은 정상적인 충돌 없음 값이다.
+	if (!FMath::IsFinite(WorldHits.BlockTime) || WorldHits.BlockTime <= 0.0)
+	{
+		return false;
+	}
+
+	// 기존 투사체의 월드 충돌 우선 규칙을 유지한다.
+	//
+	// Mass 후보만 남아 있거나
+	// Mass 대상이 GAS 대상보다 먼저 충돌할 때만
+	// Mass 후보를 선택한다.
+	//
+	// 충돌 시각이 동일하면 GAS 후보를 우선한다.
+	const bool bSelectMass = MassHit && (!ActorHit || MassHit->Time < ActorHit->Time);
+
+	// 실제 선택한 후보의 충돌 시각을 조회한다.
+	const double HitTime = bSelectMass ? MassHit->Time : ActorHit->Time;
+
+	// 비정상적인 충돌 시각 및 이동 구간 외부의 후보를 차단한다.
+	if (!FMath::IsFinite(HitTime) || HitTime < 0.0 || HitTime > 1.0)
+	{
+		return false;
+	}
+
+	// 벽과 동일하거나 이후에 충돌하는 적은 반환하지 않는다.
+	// 정렬된 배열이므로 이후 후보도 모두 확인할 필요가 없다.
+	if (HitTime >= WorldHits.BlockTime)
+	{
+		return false;
+	}
+
+	// Mass 대상은 엔진의 FHitResult를 사용하지 않는다.
+	if (bSelectMass)
+	{
+		OutHit = FOrderedHit{MassHit->Target, MassHit->Time, INDEX_NONE};
+
+		// 실제 선택한 Mass 후보의 탐색 위치만 증가시킨다.
+		++Cursor.MassIndex;
+
+		return true;
+	}
+
+	// GAS 피해 적용에 필요한 원본 충돌 정보가
+	// 유효한 배열 인덱스를 가리키는지 확인한다.
+	if (!WorldHits.RawHits.IsValidIndex(ActorHit->HitIndex))
+	{
+		return false;
+	}
+
+	// GAS 대상은 원본 FHitResult 인덱스를 함께 전달한다.
+	OutHit = FOrderedHit{ActorHit->Target, ActorHit->Time, ActorHit->HitIndex};
+
+	// 실제 선택한 GAS 후보의 탐색 위치만 증가시킨다.
+	++Cursor.ActorIndex;
+
+	return true;
+}

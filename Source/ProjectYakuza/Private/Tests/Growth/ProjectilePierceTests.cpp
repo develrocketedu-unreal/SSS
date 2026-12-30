@@ -1434,4 +1434,504 @@ bool FProjectileWorldCollectTest::RunTest(const FString& Parameters)
 	return false;
 }
 
+/**
+ * 정렬된 Mass 및 GAS 충돌 후보의 통합 탐색 순서를 검증한다.
+ *
+ * 실제 월드와 물리 충돌을 생성하지 않고
+ * 미리 구성한 후보 배열을 이용하여 병합 알고리즘을 검증한다.
+ */
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FProjectileHitOrderTest, "ProjectYakuza.Growth.ProjectilePierce.HitOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+void FProjectileHitOrderTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
+{
+	// 충돌 순서 및 예외 처리 조건을 각각 독립적으로 등록한다.
+	const TCHAR* Cases[] =
+	{
+		TEXT("Empty"),
+		TEXT("MassOnly"),
+		TEXT("ActorOnly"),
+		TEXT("Mixed"),
+		TEXT("EqualTime"),
+		TEXT("Wall"),
+		TEXT("Exhausted"),
+		TEXT("InvalidCursor"),
+		TEXT("InvalidHitIndex"),
+		TEXT("PreserveOutput")
+	};
+
+	for (const TCHAR* CaseName : Cases)
+	{
+		OutBeautifiedNames.Add(CaseName);
+		OutTestCommands.Add(CaseName);
+	}
+}
+
+bool FProjectileHitOrderTest::RunTest(const FString& Parameters)
+{
+	using namespace ProjectileCollision;
+	using namespace ProjectilePierceTest;
+
+	// 기존 충돌 후보 구조를 그대로 사용한다.
+	FMassHitList MassHits;
+	FWorldHits WorldHits;
+
+	// 현재 병합 위치 및 반환 결과.
+	FHitCursor Cursor;
+	FOrderedHit Hit;
+
+	bool bPassed = true;
+
+	// 기존 피격 이력 테스트의 대상 생성 헬퍼를 재사용한다.
+	// 실제 Mass 엔티티를 생성하지 않고 식별 정보만 구성한다.
+	const FEnemyTarget MassA = MakeMassTarget(100, 1);
+	const FEnemyTarget MassB = MakeMassTarget(200, 1);
+	const FEnemyTarget MassC = MakeMassTarget(300, 1);
+
+	// 기존 GAS 대상 생성 헬퍼를 재사용한다.
+	// 클래스 기본 객체의 상태는 변경하지 않는다.
+	const FEnemyTarget ActorTarget = MakeActorTarget();
+
+	// 지정한 대상과 충돌 시각으로 Mass 후보를 추가한다.
+	auto AddMassHit = [&](const FEnemyTarget& Target, double Time)
+	{
+		MassHits.Add(FMassHit{Target, Time});
+	};
+
+	// GAS 후보와 연결되는 원본 충돌 결과를 함께 생성한다.
+	// 실제 피해 적용 없이 원본 인덱스 전달만 검증한다.
+	auto AddActorHit = [&](double Time)
+	{
+		const int32 HitIndex = WorldHits.RawHits.AddDefaulted();
+
+		WorldHits.RawHits[HitIndex].Time = static_cast<float>(Time);
+
+		WorldHits.ActorHits.Add(FActorHit{ActorTarget, HitIndex, Time});
+
+		return HitIndex;
+	};
+
+	// 실제 프로젝트의 통합 충돌 탐색 함수를 호출한다.
+	auto Next = [&]()
+	{
+		return TryGetNextHit(MassHits, WorldHits, Cursor, Hit);
+	};
+
+	// 다음 충돌 결과의 대상, 시각, 원본 인덱스를 함께 검증한다.
+	auto ExpectNext = [&](const FEnemyTarget& ExpectedTarget, double ExpectedTime, int32 ExpectedHitIndex)
+	{
+		// 다음 후보가 없으면 이전 결과를 잘못 검증하지 않도록 중단한다.
+		if (!TestTrue(TEXT("다음 충돌 후보 반환"), Next()))
+		{
+			return false;
+		}
+
+		bool bValid = true;
+
+		bValid &= TestTrue(TEXT("충돌 대상 일치"), Hit.Target == ExpectedTarget);
+
+		bValid &= TestTrue(TEXT("충돌 시각 일치"),
+			FMath::IsNearlyEqual(Hit.Time, ExpectedTime, 0.000001));
+
+		bValid &= TestEqual(TEXT("원본 충돌 인덱스 일치"), Hit.HitIndex, ExpectedHitIndex);
+
+		return bValid;
+	};
+
+	// 선택된 배열의 탐색 위치만 증가했는지 확인한다.
+	auto ExpectCursor = [&](int32 ExpectedMass, int32 ExpectedActor)
+	{
+		bool bValid = true;
+
+		bValid &= TestEqual(TEXT("Mass 탐색 위치"), Cursor.MassIndex, ExpectedMass);
+
+		bValid &= TestEqual(TEXT("GAS 탐색 위치"), Cursor.ActorIndex, ExpectedActor);
+
+		return bValid;
+	};
+
+	// 양쪽 배열에 충돌 후보가 없는 경우 탐색을 종료한다.
+	if (Parameters == TEXT("Empty"))
+	{
+		bPassed &= TestFalse(TEXT("빈 충돌 후보 반환 차단"), Next());
+
+		bPassed &= ExpectCursor(0, 0);
+
+		bPassed &= TestFalse(TEXT("빈 결과의 대상 미설정"), Hit.Target.IsSet());
+
+		bPassed &= TestEqual(TEXT("빈 결과의 원본 인덱스"), Hit.HitIndex, INDEX_NONE);
+
+		return bPassed;
+	}
+
+	// GAS 후보가 없어도 모든 Mass 후보를 순서대로 반환한다.
+	if (Parameters == TEXT("MassOnly"))
+	{
+		AddMassHit(MassA, 0.10);
+		AddMassHit(MassB, 0.40);
+		AddMassHit(MassC, 0.80);
+
+		bPassed &= ExpectNext(MassA, 0.10, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 0);
+
+		bPassed &= ExpectNext(MassB, 0.40, INDEX_NONE);
+		bPassed &= ExpectCursor(2, 0);
+
+		bPassed &= ExpectNext(MassC, 0.80, INDEX_NONE);
+		bPassed &= ExpectCursor(3, 0);
+
+		// 모든 후보를 소비한 이후에는 추가 대상이 없어야 한다.
+		bPassed &= TestFalse(TEXT("Mass 후보 소진 이후 종료"), Next());
+
+		bPassed &= ExpectCursor(3, 0);
+
+		return bPassed;
+	}
+
+	// Mass 후보가 없어도 GAS 후보와 원본 인덱스를 유지한다.
+	if (Parameters == TEXT("ActorOnly"))
+	{
+		const int32 FirstIndex = AddActorHit(0.20);
+		const int32 SecondIndex = AddActorHit(0.50);
+		const int32 ThirdIndex = AddActorHit(0.90);
+
+		bPassed &= ExpectNext(ActorTarget, 0.20, FirstIndex);
+		bPassed &= ExpectCursor(0, 1);
+
+		bPassed &= ExpectNext(ActorTarget, 0.50, SecondIndex);
+		bPassed &= ExpectCursor(0, 2);
+
+		bPassed &= ExpectNext(ActorTarget, 0.90, ThirdIndex);
+		bPassed &= ExpectCursor(0, 3);
+
+		bPassed &= TestFalse(TEXT("GAS 후보 소진 이후 종료"), Next());
+
+		bPassed &= ExpectCursor(0, 3);
+
+		return bPassed;
+	}
+
+	// Mass 및 GAS 후보가 교차하는 경우
+	// 실제 충돌 시각 순서대로 통합하여 반환한다.
+	if (Parameters == TEXT("Mixed"))
+	{
+		AddMassHit(MassA, 0.10);
+		AddMassHit(MassB, 0.40);
+		AddMassHit(MassC, 0.70);
+
+		const int32 FirstIndex = AddActorHit(0.20);
+		const int32 SecondIndex = AddActorHit(0.50);
+		const int32 ThirdIndex = AddActorHit(0.90);
+
+		bPassed &= ExpectNext(MassA, 0.10, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 0);
+
+		bPassed &= ExpectNext(ActorTarget, 0.20, FirstIndex);
+		bPassed &= ExpectCursor(1, 1);
+
+		bPassed &= ExpectNext(MassB, 0.40, INDEX_NONE);
+		bPassed &= ExpectCursor(2, 1);
+
+		bPassed &= ExpectNext(ActorTarget, 0.50, SecondIndex);
+		bPassed &= ExpectCursor(2, 2);
+
+		bPassed &= ExpectNext(MassC, 0.70, INDEX_NONE);
+		bPassed &= ExpectCursor(3, 2);
+
+		bPassed &= ExpectNext(ActorTarget, 0.90, ThirdIndex);
+		bPassed &= ExpectCursor(3, 3);
+
+		bPassed &= TestFalse(TEXT("혼합 충돌 후보 소진 이후 종료"), Next());
+
+		// 통합 과정에서 원본 배열의 후보를 제거하지 않아야 한다.
+		bPassed &= TestEqual(TEXT("Mass 원본 후보 수 유지"), MassHits.Num(), 3);
+
+		bPassed &= TestEqual(TEXT("GAS 원본 후보 수 유지"), WorldHits.ActorHits.Num(), 3);
+
+		bPassed &= TestEqual(TEXT("원본 월드 충돌 결과 수 유지"), WorldHits.RawHits.Num(), 3);
+
+		return bPassed;
+	}
+
+	// 동일 충돌 시각에서는 기존 월드 충돌 우선 규칙에 따라
+	// GAS 대상을 먼저 반환한다.
+	if (Parameters == TEXT("EqualTime"))
+	{
+		AddMassHit(MassA, 0.30);
+		AddMassHit(MassB, 0.60);
+
+		const int32 FirstIndex = AddActorHit(0.30);
+		const int32 SecondIndex = AddActorHit(0.60);
+
+		// 첫 번째 동일 시각 충돌.
+		bPassed &= ExpectNext(ActorTarget, 0.30, FirstIndex);
+		bPassed &= ExpectCursor(0, 1);
+
+		bPassed &= ExpectNext(MassA, 0.30, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 1);
+
+		// 두 번째 동일 시각 충돌.
+		bPassed &= ExpectNext(ActorTarget, 0.60, SecondIndex);
+		bPassed &= ExpectCursor(1, 2);
+
+		bPassed &= ExpectNext(MassB, 0.60, INDEX_NONE);
+		bPassed &= ExpectCursor(2, 2);
+
+		bPassed &= TestFalse(TEXT("동일 시각 후보 처리 완료"), Next());
+
+		return bPassed;
+	}
+
+	// 월드 장애물과 동일하거나 이후에 충돌한 적은 제외한다.
+	if (Parameters == TEXT("Wall"))
+	{
+		AddMassHit(MassA, 0.10);
+		AddMassHit(MassB, 0.50);
+		AddMassHit(MassC, 0.80);
+
+		const int32 FirstIndex = AddActorHit(0.20);
+
+		AddActorHit(0.50);
+		AddActorHit(0.90);
+
+		// 이동 구간의 절반 지점에서 벽에 충돌하는 상황이다.
+		WorldHits.BlockTime = 0.50;
+
+		bPassed &= ExpectNext(MassA, 0.10, INDEX_NONE);
+		bPassed &= ExpectNext(ActorTarget, 0.20, FirstIndex);
+
+		// 벽과 동일한 시각의 충돌 후보는 반환하지 않는다.
+		bPassed &= TestFalse(TEXT("벽과 동일한 시각의 충돌 차단"), Next());
+
+		bPassed &= ExpectCursor(1, 1);
+
+		// 벽 이후 후보만 남아 있는 상황도 별도로 확인한다.
+		Cursor.MassIndex = 2;
+		Cursor.ActorIndex = 2;
+
+		bPassed &= TestFalse(TEXT("벽 뒤의 충돌 후보 차단"), Next());
+
+		bPassed &= ExpectCursor(2, 2);
+
+		// 시작 지점부터 벽에 접촉한 상황을 검증한다.
+		Cursor = FHitCursor{};
+		WorldHits.BlockTime = 0.0;
+
+		bPassed &= TestFalse(TEXT("시작 지점 월드 충돌 우선"), Next());
+
+		bPassed &= ExpectCursor(0, 0);
+
+		return bPassed;
+	}
+
+	// 한쪽 배열을 먼저 소비해도 다른 쪽의 탐색은 계속한다.
+	if (Parameters == TEXT("Exhausted"))
+	{
+		// Mass 후보가 먼저 소진되는 경우.
+		AddMassHit(MassA, 0.10);
+
+		const int32 FirstIndex = AddActorHit(0.20);
+		const int32 SecondIndex = AddActorHit(0.30);
+		const int32 ThirdIndex = AddActorHit(0.40);
+
+		bPassed &= ExpectNext(MassA, 0.10, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 0);
+
+		bPassed &= ExpectNext(ActorTarget, 0.20, FirstIndex);
+		bPassed &= ExpectNext(ActorTarget, 0.30, SecondIndex);
+		bPassed &= ExpectNext(ActorTarget, 0.40, ThirdIndex);
+
+		bPassed &= ExpectCursor(1, 3);
+
+		bPassed &= TestFalse(TEXT("Mass 선소진 이후 전체 종료"), Next());
+
+		// 동일한 테스트 환경을 초기화하여 반대 상황을 검증한다.
+		MassHits.Reset();
+		WorldHits.Reset();
+
+		Cursor = FHitCursor{};
+		Hit = FOrderedHit{};
+
+		// GAS 후보가 먼저 소진되는 경우.
+		AddMassHit(MassA, 0.20);
+		AddMassHit(MassB, 0.30);
+		AddMassHit(MassC, 0.40);
+
+		const int32 ActorIndex = AddActorHit(0.10);
+
+		bPassed &= ExpectNext(ActorTarget, 0.10, ActorIndex);
+		bPassed &= ExpectCursor(0, 1);
+
+		bPassed &= ExpectNext(MassA, 0.20, INDEX_NONE);
+		bPassed &= ExpectNext(MassB, 0.30, INDEX_NONE);
+		bPassed &= ExpectNext(MassC, 0.40, INDEX_NONE);
+
+		bPassed &= ExpectCursor(3, 1);
+
+		bPassed &= TestFalse(TEXT("GAS 선소진 이후 전체 종료"), Next());
+
+		return bPassed;
+	}
+
+	// 음수 및 배열 범위를 초과한 탐색 위치를 차단한다.
+	if (Parameters == TEXT("InvalidCursor"))
+	{
+		AddMassHit(MassA, 0.10);
+
+		const int32 ActorIndex = AddActorHit(0.20);
+
+		auto CheckInvalidCursor = [&](int32 MassIndex, int32 GasIndex)
+		{
+			Cursor.MassIndex = MassIndex;
+			Cursor.ActorIndex = GasIndex;
+
+			bPassed &= TestFalse(TEXT("잘못된 탐색 위치 차단"), Next());
+
+			// 실패한 호출에서 탐색 위치를 임의로 변경하지 않는다.
+			bPassed &= ExpectCursor(MassIndex, GasIndex);
+		};
+
+		CheckInvalidCursor(-1, 0);
+		CheckInvalidCursor(0, -1);
+
+		CheckInvalidCursor(2, 0);
+		CheckInvalidCursor(0, 2);
+
+		CheckInvalidCursor(MAX_int32, 0);
+		CheckInvalidCursor(0, MAX_int32);
+
+		// 배열 크기와 동일한 탐색 위치는 정상적인 소진 상태이다.
+		Cursor = FHitCursor{1, 0};
+
+		bPassed &= ExpectNext(ActorTarget, 0.20, ActorIndex);
+		bPassed &= ExpectCursor(1, 1);
+
+		Cursor = FHitCursor{0, 1};
+
+		bPassed &= ExpectNext(MassA, 0.10, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 1);
+
+		return bPassed;
+	}
+
+	// GAS 후보가 잘못된 원본 충돌 인덱스를 참조하면
+	// 탐색 위치를 유지하고 반환을 중단한다.
+	if (Parameters == TEXT("InvalidHitIndex"))
+	{
+		const int32 ValidIndex = AddActorHit(0.30);
+
+		// 음수 인덱스를 참조하는 상황.
+		WorldHits.ActorHits[0].HitIndex = INDEX_NONE;
+
+		bPassed &= TestFalse(TEXT("원본 충돌 인덱스 미설정 차단"), Next());
+
+		bPassed &= ExpectCursor(0, 0);
+
+		// 배열 크기와 동일한 인덱스는 유효하지 않다.
+		WorldHits.ActorHits[0].HitIndex = WorldHits.RawHits.Num();
+
+		bPassed &= TestFalse(TEXT("원본 충돌 배열 범위 초과 차단"), Next());
+
+		bPassed &= ExpectCursor(0, 0);
+
+		// 극단적으로 큰 인덱스도 차단한다.
+		WorldHits.ActorHits[0].HitIndex = MAX_int32;
+
+		bPassed &= TestFalse(TEXT("비정상적으로 큰 원본 인덱스 차단"), Next());
+
+		bPassed &= ExpectCursor(0, 0);
+
+		// 정상 인덱스로 복구하면 기존 후보를 다시 조회할 수 있다.
+		WorldHits.ActorHits[0].HitIndex = ValidIndex;
+
+		bPassed &= ExpectNext(ActorTarget, 0.30, ValidIndex);
+		bPassed &= ExpectCursor(0, 1);
+
+		return bPassed;
+	}
+
+	// 충돌 후보 반환에 실패하더라도
+	// 마지막으로 성공한 출력 결과와 탐색 위치를 유지한다.
+	if (Parameters == TEXT("PreserveOutput"))
+	{
+		const int32 ActorIndex = AddActorHit(0.20);
+
+		AddMassHit(MassA, 0.60);
+
+		// 정상적으로 첫 번째 충돌 결과를 반환받는다.
+		if (!ExpectNext(ActorTarget, 0.20, ActorIndex))
+		{
+			return false;
+		}
+
+		// 마지막 성공 결과를 별도로 보관한다.
+		const FOrderedHit PreviousHit = Hit;
+
+		// 실패 시 기존 결과가 유지되는지 반복 검증한다.
+		auto CheckPreserved = [&]()
+		{
+			const FHitCursor PreviousCursor = Cursor;
+
+			bPassed &= TestFalse(TEXT("잘못된 충돌 후보 반환 차단"), Next());
+
+			bPassed &= TestTrue(TEXT("실패 시 기존 충돌 대상 유지"), Hit.Target == PreviousHit.Target);
+
+			bPassed &= TestEqual(TEXT("실패 시 기존 충돌 시각 유지"), Hit.Time, PreviousHit.Time);
+
+			bPassed &= TestEqual(TEXT("실패 시 기존 충돌 인덱스 유지"), Hit.HitIndex, PreviousHit.HitIndex);
+
+			bPassed &= ExpectCursor(PreviousCursor.MassIndex, PreviousCursor.ActorIndex);
+		};
+
+		// 다음 충돌 후보가 벽 뒤에 있는 상황.
+		WorldHits.BlockTime = 0.50;
+		CheckPreserved();
+
+		// 월드 충돌 시각이 비정상적인 상황.
+		WorldHits.BlockTime = std::numeric_limits<double>::quiet_NaN();
+
+		CheckPreserved();
+
+		WorldHits.BlockTime = std::numeric_limits<double>::infinity();
+
+		CheckPreserved();
+
+		// 정상적인 월드 충돌 조건으로 복구한다.
+		WorldHits.BlockTime = EnemySweep::NoHit;
+
+		// Mass 충돌 시각이 비정상적인 상황.
+		MassHits[0].Time = -0.10;
+		CheckPreserved();
+
+		MassHits[0].Time = 1.10;
+		CheckPreserved();
+
+		MassHits[0].Time = std::numeric_limits<double>::quiet_NaN();
+
+		CheckPreserved();
+
+		// 잘못된 탐색 위치에서도 기존 결과를 유지한다.
+		MassHits[0].Time = 0.60;
+
+		Cursor.MassIndex = -1;
+		CheckPreserved();
+
+		// 탐색 조건을 정상화하면 다음 후보를 반환할 수 있어야 한다.
+		Cursor.MassIndex = 0;
+
+		bPassed &= ExpectNext(MassA, 0.60, INDEX_NONE);
+		bPassed &= ExpectCursor(1, 1);
+
+		return bPassed;
+	}
+
+	// 등록되지 않은 테스트 조건은 명시적으로 실패 처리한다.
+	AddError(FString::Printf(TEXT("알 수 없는 통합 충돌 순서 테스트 조건: %s"), *Parameters));
+
+	return false;
+}
+
+
+
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

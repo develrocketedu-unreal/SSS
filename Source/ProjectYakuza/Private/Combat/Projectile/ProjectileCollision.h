@@ -114,6 +114,42 @@ namespace ProjectileCollision
 	};
 
 	/**
+	 * Mass 및 GAS 충돌 후보를 통합하여 반환하는 단일 충돌 정보.
+	 *
+	 * 기존 FEnemyTarget을 재사용하여 대상 종류를 식별한다.
+	 * 실제 피해 적용에 필요한 최소한의 정보만 전달한다.
+	 */
+	struct FOrderedHit
+	{
+		// Mass 엔티티 또는 GAS 액터를 나타내는 공통 대상.
+		FEnemyTarget Target;
+
+		// 이동 구간에서 최초로 충돌한 정규화 시각.
+		double Time = 0.0;
+
+		// GAS 피해 적용에 필요한 원본 FHitResult 인덱스.
+		// Mass 대상은 원본 월드 충돌 정보가 없으므로 INDEX_NONE을 사용한다.
+		int32 HitIndex = INDEX_NONE;
+	};
+
+	/**
+	 * 정렬된 Mass 및 GAS 충돌 후보의 현재 탐색 위치를 관리한다.
+	 *
+	 * 두 배열을 별도의 통합 배열로 복사하지 않고
+	 * 필요한 충돌 후보만 순서대로 조회할 수 있도록 한다.
+	 *
+	 * 투사체의 한 번의 이동 구간에서만 사용한다.
+	 */
+	struct FHitCursor
+	{
+		// 다음에 확인할 Mass 충돌 후보의 인덱스.
+		int32 MassIndex = 0;
+
+		// 다음에 확인할 GAS 충돌 후보의 인덱스.
+		int32 ActorIndex = 0;
+	};
+
+	/**
 	 * 투사체 이동 구간과 충돌하는 Mass 적을 탐색한다.
 	 *
 	 * 사망한 적과 기존 피격 대상을 제외하고,
@@ -151,4 +187,26 @@ namespace ProjectileCollision
 	 */
 	void CollectWorldHits(UWorld& World, const FProjectileData& Projectile, const FVector& Start,
 		const FVector& End, FWorldHits& OutHits);
+
+	/**
+	 * 정렬된 Mass 및 GAS 충돌 후보 중
+	 * 다음으로 충돌하는 대상을 하나 반환한다.
+	 *
+	 * 두 배열의 현재 후보만 비교하고 선택한 배열의
+	 * 탐색 위치만 증가시켜 불필요한 복사와 재정렬을 방지한다.
+	 *
+	 * 동일한 충돌 시각에서는 기존 월드 충돌 우선 규칙에 따라
+	 * GAS 대상을 우선하며, 월드 장애물과 동일하거나
+	 * 이후에 충돌한 대상은 반환하지 않는다.
+	 *
+	 * 후보가 없거나 탐색 위치가 유효하지 않은 경우
+	 * 기존 탐색 위치와 출력 결과를 변경하지 않는다.
+	 *
+	 * @param MassHits   충돌 시각 순으로 정렬된 Mass 후보
+	 * @param WorldHits  GAS 후보 및 월드 장애물 충돌 정보
+	 * @param Cursor     현재 충돌 후보 탐색 위치
+	 * @param OutHit     다음으로 충돌하는 대상
+	 * @return 충돌 후보 반환 성공 여부
+	 */
+	bool TryGetNextHit(const FMassHitList& MassHits, const FWorldHits& WorldHits, FHitCursor& Cursor, FOrderedHit& OutHit);
 }
