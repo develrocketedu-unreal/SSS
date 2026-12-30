@@ -1,12 +1,107 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Combat/Enemy/EnemySweep.h"
+#include "Combat/Enemy/EnemyAttackProcessor.h"
+#include "Combat/Enemy/EnemyAttackPlayback.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
+#include <limits>
 #include "Combat/Enemy/EnemyNavigation.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyAttackPlaybackTest, "ProjectYakuza.Wave.AttackPlayback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEnemyAttackPlaybackTest::RunTest(const FString& Parameters)
+{
+	FEnemyAttackPlayback Clip;
+	float Position = 0.f;
+	float Weight = 0.f;
+	Clip.Start();
+	TestFalse(TEXT("Optional clip"), Clip.Sample(0.1f, Position, Weight));
+	Clip.SequenceIndex = 2;
+	Clip.Length = 1.f;
+	Clip.Duration = 0.5f;
+	Clip.BlendTime = 0.125f;
+	Clip.Start();
+	TestTrue(TEXT("Fade in"), Clip.Sample(0.25f, Position, Weight) && Weight == 0.f);
+	TestTrue(TEXT("Compressed middle"), Clip.Sample(0.1875f, Position, Weight) && Position == 0.5f && Weight == 1.f);
+	TestTrue(TEXT("Fade out"), Clip.Sample(0.125f, Position, Weight) && FMath::IsNearlyEqual(Weight, 0.5f));
+	TestFalse(TEXT("Return to movement"), Clip.Sample(1.f, Position, Weight));
+	Clip.Start();
+	TestTrue(TEXT("Restart"), Clip.Sample(1.f, Position, Weight) && Position == 0.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyAttackTest, "ProjectYakuza.Wave.MassEnemyAttack",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEnemyAttackTest::RunTest(const FString& Parameters)
+{
+	TStrongObjectPtr<UStageWaveData> Data(NewObject<UStageWaveData>());
+	auto& Entry = Data->Waves.AddDefaulted_GetRef().EnemyEntries.AddDefaulted_GetRef();
+	Entry.bUseMass = true;
+	auto& Def = Entry.MassEnemy;
+	Def.Mesh = NewObject<USkeletalMesh>();
+	TestTrue(TEXT("Opt in"), !Def.bCanAttack && Data->GetValidationError().IsEmpty());
+	Def.bCanAttack = true;
+	for (float Invalid : { -1.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() })
+	{
+		Def.AttackRange = Invalid;
+		TestFalse(TEXT("Reject invalid range"), Data->GetValidationError().IsEmpty());
+		Def.AttackRange = 50.f;
+		Def.AttackInterval = Invalid;
+		TestFalse(TEXT("Reject invalid interval"), Data->GetValidationError().IsEmpty());
+		Def.AttackInterval = 1.f;
+	}
+	Def.AttackRange = Def.AcceptanceRadius - 1.f;
+	TestFalse(TEXT("Out of reach"), Def.IsConfigured());
+	Def.AttackRange = Def.AcceptanceRadius;
+	Def.AttackInterval = 0.009f;
+	TestFalse(TEXT("Interval too short"), Def.IsConfigured());
+	Def.AttackInterval = 0.01f;
+	TestTrue(TEXT("Both limits inclusive"), Def.IsConfigured());
+
+	FEnemySimulationFragment E;
+	E.Health = 100;
+	E.Radius = 42;
+	E.HalfHeight = 96;
+	E.AttackRange = 50;
+	E.AttackPower = 10;
+	E.Transform = FTransform::Identity;
+	int32 Requests = 0;
+	auto Attempt = [&](double X, float Dt, double Z = 0., bool bAccept = true)
+	{
+		return EnemyAttack::TryAttack(E, Dt, FVector(X,0,Z), 42, 96, [&]()
+		{
+			++Requests;
+			return bAccept;
+		});
+	};
+	TestFalse(TEXT("Disabled"), Attempt(114, 1));
+	E.bCanAttack = true;
+	E.Health = 0;
+	TestFalse(TEXT("Dead"), Attempt(114, 1));
+	E.Health = 100;
+	E.AttackPower = 0;
+	TestFalse(TEXT("Zero damage"), Attempt(114, 1));
+	E.AttackPower = 10;
+	TestFalse(TEXT("Too far"), Attempt(134.01, 1));
+	TestFalse(TEXT("Vertical separation"), Attempt(114, 1, 200));
+	TestEqual(TEXT("No traces"), Requests, 0);
+	TestFalse(TEXT("Blocked or removed before queue"), Attempt(114, 1, 0, false));
+	TestTrue(TEXT("Immediate at stop"), Attempt(114, 0.01f));
+	TestFalse(TEXT("Outside"), Attempt(200, 0.5f));
+	TestFalse(TEXT("Reentry keeps cooldown"), Attempt(114, 0.25f));
+	TestTrue(TEXT("Cooldown expires at range boundary"), Attempt(134, 0.25f));
+	TestTrue(TEXT("Long frame"), Attempt(114, 10));
+	TestEqual(TEXT("One rejection and three attacks"), Requests, 4);
+	TestEqual(TEXT("No backlog"), E.RemainingAttackCooldown, 1.f);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyMovementTest, "ProjectYakuza.Wave.MovementBudget",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

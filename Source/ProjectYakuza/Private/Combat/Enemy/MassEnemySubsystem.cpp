@@ -1,7 +1,15 @@
 #include "Combat/Enemy/MassEnemySubsystem.h"
 
+#include "Combat/Enemy/EnemyAnimationProcessor.h"
+#include "Combat/Enemy/EnemyAttackProcessor.h"
+#include "Character/ProjectYakuzaCharacter.h"
+#include "Combat/Wave/CombatManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Combat/Enemy/EnemyChaseProcessor.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Enemy/EnemySpawner.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
+#include "Animation/AnimSequence.h"
 #include "Engine/SkeletalMesh.h"
 #include "MassRepresentationFragments.h"
 #include "MassVisualizationComponent.h"
@@ -9,6 +17,7 @@
 #include "Combat/Wave/StageWaveData.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Growth/XPOrb.h"
+#include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutor.h"
 #include "MassProcessingContext.h"
@@ -50,6 +59,9 @@ void UMassEnemySubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Animation->CallInitialize(this, Manager.ToSharedRef());
 	Chase = NewObject<UEnemyChaseProcessor>(this);
 	Chase->CallInitialize(this, Manager.ToSharedRef());
+	Attack = NewObject<UEnemyAttackProcessor>(this);
+	Attack->CallInitialize(this, Manager.ToSharedRef());
+	PendingAttackRequests.Reserve(AEnemySpawner::HardMaxAliveEnemies);
 }
 
 void UMassEnemySubsystem::Deinitialize()
@@ -131,6 +143,10 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	Enemy.Transform = FTransform(Location);
 	Enemy.Health = Enemy.MaxHealth = FMath::Max(1.f, Health);
 	Enemy.AttackPower = Power;
+	Enemy.bCanAttack = Def.bCanAttack;
+	Enemy.AttackRange = Def.AttackRange;
+	Enemy.AttackInterval = Def.AttackInterval;
+	Enemy.RemainingAttackCooldown = 0.f;
 	Enemy.Radius = Def.Radius;
 	Enemy.HalfHeight = Def.HalfHeight;
 	Enemy.Speed = Def.Speed;
@@ -139,7 +155,14 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	Enemy.OrbClass = Def.OrbClass.Get();
 	Enemy.Nav = &Nav;
 	const FIntPoint Cell = CellOf(Location);
-	Active.Add(Entity, FPresentation{ Cell, Mesh, Def.MeshOffset, VisualIndex });
+	auto& Item = Active.Add(Entity, FPresentation{ Cell, Mesh, Def.MeshOffset, VisualIndex });
+	if (Def.AttackAnimation)
+	{
+		Item.Playback.SequenceIndex = Def.FindAttackSequence();
+		Item.Playback.Length = Def.AttackAnimation->GetPlayLength();
+		Item.Playback.Duration = FMath::Min(Item.Playback.Length, Def.AttackInterval);
+		Item.Playback.BlendTime = Def.AttackBlendTime;
+	}
 	Grid.FindOrAdd(Cell).Add(Entity);
 	MaxRadius = FMath::Max(MaxRadius, Def.Radius);
 	return { nullptr, GetWorld(), Entity };
@@ -202,6 +225,10 @@ void UMassEnemySubsystem::Remove(FMassEntityHandle Entity)
 
 void UMassEnemySubsystem::Clear()
 {
+	AttackOwner.Reset();
+	PendingAttackRequests.Reset();
+	AttackLayerWeights.Reset();
+	Attack = nullptr;
 	TArray<FMassEntityHandle> Keys;
 	Active.GenerateKeyArray(Keys);
 	for (auto Entity : Keys)
@@ -340,10 +367,90 @@ void UMassEnemySubsystem::Damage(FMassEntityHandle Entity, float Amount)
 	}
 }
 
+void UMassEnemySubsystem::UpdateAttackOwner(ACombatManager& Requester)
+{
+	if (Requester.GetWorld() != GetWorld() || (AttackOwner.IsValid() && AttackOwner.Get() != &Requester))
+	{
+		return;
+	}
+	if (!Manager || !Requester.GetEnemyAttackTarget())
+	{
+		AttackOwner.Reset();
+		PendingAttackRequests.Reset();
+		return;
+	}
+	// 같은 월드에서 스포너가 교체되어 Clear 이후 새 전투가 시작될 수 있다.
+	if (!Attack)
+	{
+		Attack = NewObject<UEnemyAttackProcessor>(this);
+		Attack->CallInitialize(this, Manager.ToSharedRef());
+	}
+	AttackOwner = &Requester;
+}
+
+AProjectYakuzaCharacter* UMassEnemySubsystem::GetAttackTarget() const
+{
+	UWorld* World = GetWorld();
+	const ACombatManager* Owner = AttackOwner.Get();
+	if (!Owner || !Manager || !IsValid(World) || World->bIsTearingDown || World->IsPaused())
+	{
+		return nullptr;
+	}
+	auto* Player = Cast<AProjectYakuzaCharacter>(Owner->GetEnemyAttackTarget());
+	return IsValid(Player) && Player->GetWorld() == World
+		&& UGameplayStatics::GetPlayerCharacter(World, 0) == Player ? Player : nullptr;
+}
+
+bool UMassEnemySubsystem::QueuePlayerDamage(FMassEntityHandle Attacker, AProjectYakuzaCharacter* Player, float Damage)
+{
+	if (!IsValid(Player) || !FMath::IsFinite(Damage) || Damage <= 0.f
+		|| !Active.Contains(Attacker) || GetAttackTarget() != Player)
+	{
+		return false;
+	}
+	if (!ensureMsgf(PendingAttackRequests.Num() < AEnemySpawner::HardMaxAliveEnemies,
+		TEXT("Mass attack requests exceeded the alive enemy limit")))
+	{
+		return false;
+	}
+	PendingAttackRequests.Add(FEnemyAttackRequest{ Attacker, Player, Damage });
+	return true;
+}
+
+void UMassEnemySubsystem::FlushPlayerDamageRequests()
+{
+	CSV_SCOPED_TIMING_STAT(EnemyMass, AttackDamage);
+	TGuardValue<bool> Guard(bFlushingDamage, true);
+	// GAS 콜백이 전투나 월드를 정리해도 순회 중인 배열은 유지한다.
+	TArray<FEnemyAttackRequest> Batch = MoveTemp(PendingAttackRequests);
+	const TWeakObjectPtr<ACombatManager> Owner = AttackOwner;
+	for (const FEnemyAttackRequest& Request : Batch)
+	{
+		AProjectYakuzaCharacter* Player = Request.Player.Get();
+		if (!IsValid(this) || !Manager || Manager->IsProcessing() || Owner != AttackOwner
+			|| !Player || GetAttackTarget() != Player || !Player->CanReceiveEnemyDamage())
+		{
+			break;
+		}
+		FPresentation* Item = Active.Find(Request.Attacker);
+		const auto* Enemy = Find(Request.Attacker);
+		if (Item && Enemy)
+		{
+			// GAS 콜백에서 적이 제거될 수 있으므로 표시 요청도 적용 전에 확정한다.
+			Item->Playback.FacingYaw = (Player->GetActorLocation() - Enemy->Transform.GetLocation()).Rotation().Yaw;
+			Item->Playback.Start();
+			Player->ReceiveEnemyDamage(Request.Damage);
+		}
+	}
+	Batch.Reset();
+	PendingAttackRequests = MoveTemp(Batch);
+}
+
 void UMassEnemySubsystem::Tick(float DeltaTime)
 {
 	// 마지막 적이 사라져도 인스턴스 삭제 요청을 반영할 때까지 표시 단계를 한 번 더 실행한다.
-	if ((Active.IsEmpty() && !bPendingRemoval) || DeltaTime <= 0 || GetWorld()->IsPaused() || GetWorld()->bIsTearingDown)
+	if (bFlushingDamage || !Manager || (Active.IsEmpty() && !bPendingRemoval)
+		|| !FMath::IsFinite(DeltaTime) || DeltaTime <= 0 || GetWorld()->IsPaused() || GetWorld()->bIsTearingDown)
 	{
 		return;
 	}
@@ -352,6 +459,22 @@ void UMassEnemySubsystem::Tick(float DeltaTime)
 		CSV_SCOPED_TIMING_STAT(EnemyMass, Chase);
 		UE::Mass::FProcessingContext Context(*Manager, DeltaTime);
 		UE::Mass::Executor::Run(*Chase, Context);
+	}
+	if (!Active.IsEmpty() && IsValid(Attack) && GetAttackTarget())
+	{
+		PendingAttackRequests.Reset();
+		{
+			CSV_SCOPED_TIMING_STAT(EnemyMass, Attack);
+			UE::Mass::FProcessingContext Context(*Manager, DeltaTime);
+			UE::Mass::Executor::Run(*Attack, Context);
+		}
+		CSV_CUSTOM_STAT(EnemyMass, AttackRequests, PendingAttackRequests.Num(), ECsvCustomStatOp::Set);
+		FlushPlayerDamageRequests();
+		if (!IsValid(this) || !Manager || !IsValid(GetWorld()) || GetWorld()->bIsTearingDown
+			|| (Active.IsEmpty() && !bPendingRemoval))
+		{
+			return;
+		}
 	}
 	CSV_SCOPED_TIMING_STAT(EnemyMass, Presentation);
 	TArray<FMassEntityHandle, TInlineAllocator<4>> Deleted;

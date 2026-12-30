@@ -9,6 +9,7 @@ class AEnemyCharacter;
 class AXPOrb;
 class USkeletalMesh;
 class UAnimInstance;
+class UAnimSequence;
 class UAnimSequenceTransformProviderData;
 
 // Actor 클래스 없이도 생성할 수 있는 일반 적의 기본값이다.
@@ -38,6 +39,16 @@ struct PROJECTYAKUZA_API FMassEnemyDefinition
 	UPROPERTY(EditAnywhere, Category="Movement")
 	float WalkableFloorZ = 0.71f;
 
+	UPROPERTY(EditAnywhere, Category = "Combat")
+	bool bCanAttack = false;
+
+	// 양쪽 캡슐 표면 사이의 최대 공격 거리.
+	UPROPERTY(EditAnywhere, Category = "Combat", meta = (ClampMin = "0.0", Units = "cm"))
+	float AttackRange = 50.f;
+
+	UPROPERTY(EditAnywhere, Category = "Combat", meta = (ClampMin = "0.01", Units = "s"))
+	float AttackInterval = 1.f;
+
 	UPROPERTY(EditAnywhere, Category="Reward")
 	TSubclassOf<AXPOrb> OrbClass;
 
@@ -53,6 +64,17 @@ struct PROJECTYAKUZA_API FMassEnemyDefinition
 	// 지정하면 개별 AnimBP 대신 레이어 0의 기본 시퀀스와 레이어 1의 이동 Blend Space를 사용한다.
 	UPROPERTY(EditAnywhere, Category="Display")
 	TObjectPtr<UAnimSequenceTransformProviderData> MovementProvider;
+
+	// 같은 Provider에 등록된 비루트 모션 시퀀스. 비워 두면 이동 표현만 사용한다.
+	UPROPERTY(EditAnywhere, Category="Display", meta=(EditCondition="MovementProvider != nullptr"))
+	TObjectPtr<UAnimSequence> AttackAnimation;
+
+	// 공격 시작과 종료 양쪽에서 이동 자세와 섞는 시간.
+	UPROPERTY(EditAnywhere, Category="Display", meta=(ClampMin="0", Units="s", EditCondition="AttackAnimation != nullptr"))
+	float AttackBlendTime = 0.08f;
+
+	static constexpr uint8 AttackLayer = 2;
+	int32 FindAttackSequence() const;
 
 	/** 인스턴스 애니메이션의 최소 화면 크기. 음수 기본값은 기존 설정을 유지한다. */
 	UPROPERTY(EditAnywhere, Category="Display", meta=(ClampMin="-1", ClampMax="1"))

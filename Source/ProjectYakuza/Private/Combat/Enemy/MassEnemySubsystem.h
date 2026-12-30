@@ -2,64 +2,25 @@
 
 #include "CoreMinimal.h"
 #include "Combat/Enemy/EnemyTarget.h"
+#include "Combat/Enemy/EnemyAttackPlayback.h"
 #include "Combat/Enemy/EnemyMovementSettings.h"
-#include "MassEntityQuery.h"
-#include "MassProcessor.h"
+#include "MassArchetypeTypes.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "MassEnemySubsystem.generated.h"
 
-class AXPOrb;
 class AEnemySpawner;
-class ANavigationData;
+class ACombatManager;
+class AProjectYakuzaCharacter;
+class UEnemyAttackProcessor;
 class AMassVisualizer;
-struct FMassEnemyDefinition;
+class ANavigationData;
+class UEnemyAnimationProcessor;
+class UEnemyChaseProcessor;
+class USkeletalMeshComponent;
+struct FEnemySimulationFragment;
 struct FEnemyStatScaling;
-
-// 일반 적의 위치·체력·이동 상태 원본이다. 표시용 메시에서 게임 상태를 역산하지 않는다.
-USTRUCT()
-struct FEnemySimulationFragment : public FMassFragment
-{
-	GENERATED_BODY()
-
-	FTransform Transform;
-	FVector Velocity = FVector::ZeroVector;
-	FVector Waypoint = FVector::ZeroVector;
-	float Repath = 0;
-	float Health = 0;
-	float MaxHealth = 0;
-	float AttackPower = 0;
-	float Speed = 0;
-	float AcceptanceRadius = 0;
-	float Radius = 0;
-	float HalfHeight = 0;
-	int32 XP = 0;
-	TWeakObjectPtr<UClass> OrbClass;
-	TWeakObjectPtr<const ANavigationData> Nav;
-};
-
-UCLASS()
-class UEnemyChaseProcessor : public UMassProcessor
-{
-	GENERATED_BODY()
-public:
-	UEnemyChaseProcessor();
-private:
-	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
-	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
-	FMassEntityQuery Query;
-};
-
-UCLASS()
-class UEnemyAnimationProcessor : public UMassProcessor
-{
-	GENERATED_BODY()
-public:
-	UEnemyAnimationProcessor();
-private:
-	virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager) override;
-	virtual void Execute(FMassEntityManager& EntityManager, FMassExecutionContext& Context) override;
-	FMassEntityQuery Query;
-};
+struct FMassEnemyDefinition;
+struct FMassEntityManager;
 
 UCLASS()
 class UMassEnemySubsystem : public UTickableWorldSubsystem
@@ -75,6 +36,7 @@ public:
 	FEnemyTarget Spawn(AEnemySpawner& Owner, const FMassEnemyDefinition& Def, const FEnemyStatScaling& Scaling,
 		const FVector& Location, const ANavigationData& Nav);
 	void Clear();
+	void UpdateAttackOwner(ACombatManager& Requester);
 	int32 Count() const;
 	bool Overlaps(const FVector& Point, float Radius, float HalfHeight) const;
 	bool Location(const FEnemyTarget& Target, FVector& Out) const;
@@ -85,7 +47,26 @@ public:
 
 private:
 	friend class UEnemyChaseProcessor;
+	friend class UEnemyAttackProcessor;
 	friend class UEnemyAnimationProcessor;
+
+	struct FEnemyAttackRequest
+	{
+		FMassEntityHandle Attacker;
+		TWeakObjectPtr<AProjectYakuzaCharacter> Player;
+		float Damage;
+	};
+
+	AProjectYakuzaCharacter* GetAttackTarget() const;
+	bool QueuePlayerDamage(FMassEntityHandle Attacker, AProjectYakuzaCharacter* Player, float Damage);
+	void FlushPlayerDamageRequests();
+	TWeakObjectPtr<ACombatManager> AttackOwner;
+	TArray<FEnemyAttackRequest> PendingAttackRequests;
+	bool bFlushingDamage = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UEnemyAttackProcessor> Attack;
+
 	FIntPoint CellOf(const FVector& Position) const;
 	FEnemyMovementSettings MovementSettings;
 	FVector GoalProjectionExtent = FVector::ZeroVector;
@@ -102,7 +83,15 @@ private:
 		FTransform Offset;
 		int32 VisualIndex = INDEX_NONE;
 		FTransform Previous = FTransform::Identity;
+		FEnemyAttackPlayback Playback;
 	};
+	// 트랙 번호는 EndVisualChanges에서 배정되므로 가중치 적용은 그 뒤에 처리한다.
+	struct FAttackLayerWeight
+	{
+		FMassEntityHandle Entity;
+		float Weight;
+	};
+	TArray<FAttackLayerWeight> AttackLayerWeights;
 	TMap<FMassEntityHandle, FPresentation> Active;
 	TMap<FIntPoint, TArray<FMassEntityHandle>> Grid;
 	// 중심점만 저장한 셀에서도 큰 적을 놓치지 않도록 조회 범위를 넓히는 보수적 상한이다.

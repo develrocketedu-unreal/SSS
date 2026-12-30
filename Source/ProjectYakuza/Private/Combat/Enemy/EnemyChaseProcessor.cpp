@@ -1,3 +1,6 @@
+#include "Combat/Enemy/EnemyChaseProcessor.h"
+
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
 
 #include "Components/CapsuleComponent.h"

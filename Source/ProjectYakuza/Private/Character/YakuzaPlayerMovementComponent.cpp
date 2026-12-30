@@ -1,5 +1,6 @@
 #include "Character/YakuzaPlayerMovementComponent.h"
 
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Enemy/EnemySweep.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Components/CapsuleComponent.h"

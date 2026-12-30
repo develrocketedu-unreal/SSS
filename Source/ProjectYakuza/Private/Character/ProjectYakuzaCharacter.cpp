@@ -14,6 +14,9 @@
 #include "Materials/Material.h"
 #include "Engine/World.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "GameplayEffect.h"
+#include "ProjectYakuza.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Combat/Targeting/TargetingComponent.h"
 
@@ -73,6 +76,61 @@ void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	UpdateCombatRotation();
+}
+
+bool AProjectYakuzaCharacter::CanReceiveEnemyDamage() const
+{
+	const UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	const FGameplayAttribute Health = UBaseAttributeSet::GetHealthAttribute();
+	if (!HasAuthority() || !HasActorBegunPlay() || IsActorBeingDestroyed()
+		|| !IsValid(ASC) || !ASC->HasBeenInitialized() || ASC->GetAvatarActor() != this
+		|| !ASC->HasAttributeSetForAttribute(Health) || ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead))
+	{
+		return false;
+	}
+
+	const float CurrentHealth = ASC->GetNumericAttribute(Health);
+	if (!FMath::IsFinite(CurrentHealth) || CurrentHealth <= 0.f)
+	{
+		return false;
+	}
+
+	// Mass 적에게 ASC가 없으므로 공격자 속성 캡처 없이 수치만 받는 효과를 사용한다.
+	const UGameplayEffect* Effect = EnemyDamageEffectClass.GetDefaultObject();
+	if (IsValid(Effect) && !Effect->GetClass()->HasAnyClassFlags(CLASS_Abstract)
+		&& Effect->DurationPolicy == EGameplayEffectDurationType::Instant
+		&& Effect->Executions.IsEmpty() && Effect->Modifiers.Num() == 1)
+	{
+		const FGameplayModifierInfo& Mod = Effect->Modifiers[0];
+		if (Mod.Attribute == Health && Mod.ModifierOp == EGameplayModOp::AddBase
+			&& Mod.ModifierMagnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller
+			&& Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == ProjectGameplayTags::Data_Damage)
+		{
+			return true;
+		}
+	}
+	if (!bWarnedInvalidDamageEffect)
+	{
+		bWarnedInvalidDamageEffect = true;
+		UE_LOG(LogProjectYakuza, Warning, TEXT("%s: EnemyDamageEffectClass %s must add Data.Damage to Health (Instant)"),
+			*GetName(), *GetNameSafe(Effect));
+	}
+	return false;
+}
+
+void AProjectYakuzaCharacter::ReceiveEnemyDamage(float Damage)
+{
+	if (!FMath::IsFinite(Damage) || Damage <= 0.f || !CanReceiveEnemyDamage())
+	{
+		return;
+	}
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(EnemyDamageEffectClass, 1.f, ASC->MakeEffectContext());
+	if (Spec.IsValid())
+	{
+		Spec.Data->SetSetByCallerMagnitude(ProjectGameplayTags::Data_Damage, -Damage);
+		ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+	}
 }
 
 bool AProjectYakuzaCharacter::StartAutoAttack()
