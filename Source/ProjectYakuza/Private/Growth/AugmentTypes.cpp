@@ -8,6 +8,7 @@
 #include "Misc/DataValidation.h"
 #include "Abilities/GameplayAbility.h"
 #include "GameplayEffect.h"
+#include "Growth/WeaponModTypes.h"
 
 EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) const
 {
@@ -98,6 +99,63 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		bIsValid = false;
 	}
 
+	// 테이블 또는 행 이름 중 하나라도 지정된 경우
+	// 무기 개조 데이터를 사용하도록 설정한 것으로 판단한다.
+	// 불완전한 참조도 검증 대상에 포함한다.
+	const bool bHasWeaponMod = !WeaponMod.IsNull();
+
+	// 무기 개조 데이터는 현재 패시브 증강에서만 사용한다.
+	if (bHasWeaponMod)
+	{
+		if (Kind != EAugmentKind::Passive)
+		{
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 데이터는 패시브 증강에만 지정할 수 있습니다.")));
+
+			bIsValid = false;
+		}
+		else if (!IsValid(WeaponMod.DataTable.Get()))
+		{
+			// 행 이름만 지정하고 데이터테이블을 누락한 경우를 차단한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 데이터테이블이 지정되지 않았습니다.")));
+
+			bIsValid = false;
+		}
+		else if (WeaponMod.RowName.IsNone())
+		{
+			// 데이터테이블만 지정하고 행 이름을 누락한 경우를 차단한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: 무기 개조 행 이름이 지정되지 않았습니다.")));
+
+			bIsValid = false;
+		}
+		else if (WeaponMod.DataTable->GetRowStruct() != FWeaponModRow::StaticStruct())
+		{
+			// 다른 종류의 데이터테이블을 잘못 참조하는 것을 방지한다.
+			Context.AddError(FText::FromString(TEXT("WeaponMod: FWeaponModRow 타입의 데이터테이블이 필요합니다.")));
+
+			bIsValid = false;
+		}
+		else
+		{
+			// 실제 데이터테이블에 해당 무기 개조 행이 존재하는지 확인한다.
+			const FWeaponModRow* WeaponRow = WeaponMod.DataTable->FindRow<FWeaponModRow>(WeaponMod.RowName,
+				TEXT("FAugmentRow::IsDataValid"),false);
+
+			if (!WeaponRow)
+			{
+				Context.AddError(FText::FromString(FString::Printf
+					(TEXT("WeaponMod: 무기 개조 행 '%s'을 찾을 수 없습니다."),*WeaponMod.RowName.ToString())));
+
+				bIsValid = false;
+			}
+			else if (WeaponRow->IsDataValid(Context) == EDataValidationResult::Invalid)
+			{
+				// 기존 무기 개조 검증 함수를 재사용한다.
+				// 오류 내용은 WeaponRow의 검증 함수에서 Context에 기록한다.
+				bIsValid = false;
+			}
+		}
+	}
+
 	//GAS 연동 검증
 	//액티브 증강은 GameAbility 필요
 	if (Kind == EAugmentKind::Active && !AbilityClass)
@@ -107,12 +165,92 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		bIsValid = false;
 	}
 
-	//패시브 증강은 GE, GA 필요
-	if (Kind == EAugmentKind::Passive && !AbilityClass && !EffectClass)
+	// 패시브 증강의 적용 방식과 GAS 설정을 검증한다.
+	if (Kind == EAugmentKind::Passive)
 	{
-		Context.AddError(FText::FromString(TEXT("Passive: GameplayAbility 또는 GameplayEffect가 필요합니다.")));
+		const bool bHasAbility = AbilityClass != nullptr;
+		const bool bHasEffect = EffectClass != nullptr;
 
-		bIsValid = false;
+		// 패시브 증강에는 GA, GE 또는 무기 개조 데이터 중
+		// 최소 하나의 적용 방식이 필요하다.
+		if (!bHasAbility && !bHasEffect && !bHasWeaponMod)
+		{
+			Context.AddError(FText::FromString(TEXT("Passive: GameplayAbility, GameplayEffect 또는 무기 개조 데이터가 필요합니다.")));
+
+			bIsValid = false;
+		}
+		else if (bHasAbility && bHasEffect)
+		{
+			// 동일한 증강이 GA와 GE로 중복 적용되는 것을 방지한다.
+			Context.AddError(FText::FromString(TEXT("Passive: AbilityClass와 EffectClass를 동시에 지정할 수 없습니다.")));
+
+			bIsValid = false;
+		}
+		else if (bHasAbility)
+		{
+			// 조건부 패시브는 실제로 지급 가능한 Ability를 사용해야 한다.
+			if (AbilityClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				Context.AddError(FText::FromString(TEXT("AbilityClass: 추상 GameplayAbility는 지정할 수 없습니다.")));
+
+				bIsValid = false;
+			}
+		}
+		else if (bHasEffect)
+		{
+			// GameplayEffect가 지정된 패시브만 GE 설정을 검증한다.
+			// 순수 무기 개조 패시브는 이 검증을 수행하지 않는다.
+			const UGameplayEffect* EffectCDO = EffectClass.GetDefaultObject();
+
+			if (!IsValid(EffectCDO))
+			{
+				Context.AddError(FText::FromString(TEXT("EffectClass: GameplayEffect 기본 객체를 조회할 수 없습니다.")));
+
+				bIsValid = false;
+			}
+			else if (EffectCDO->DurationPolicy != EGameplayEffectDurationType::Infinite)
+			{
+				// 성장 시스템이 직접 관리하는 패시브 효과는
+				// 강화 단계 갱신을 위해 지속형 효과여야 한다.
+				Context.AddError(FText::FromString(TEXT("EffectClass: 지속형 패시브는 Infinite GameplayEffect여야 합니다.")));
+
+				bIsValid = false;
+			}
+
+			// 지속형 패시브는 강화 단계별 수치를
+			// SetByCaller 방식으로 GameplayEffect에 전달한다.
+			if (!MagnitudeTag.IsValid())
+			{
+				Context.AddError(FText::FromString(TEXT("MagnitudeTag: 지속형 패시브에는 SetByCaller 태그가 필요합니다.")));
+
+				bIsValid = false;
+			}
+			else if (IsValid(EffectCDO))
+			{
+				// 데이터테이블에 지정된 태그를 사용하는
+				// SetByCaller Modifier가 실제 GE에 존재하는지 확인한다.
+				const bool bHasMatchingModifier = EffectCDO->Modifiers.ContainsByPredicate([this](const FGameplayModifierInfo& Modifier)
+						{
+							const FGameplayEffectModifierMagnitude& ModifierMagnitude = Modifier.ModifierMagnitude;
+
+							// SetByCaller 방식이 아닌 Modifier는 검사 대상에서 제외한다.
+							if (ModifierMagnitude.GetMagnitudeCalculationType() != EGameplayEffectMagnitudeCalculation::SetByCaller)
+							{
+								return false;
+							}
+
+							// GameplayEffect와 증강 데이터의 태그가 일치해야 한다.
+							return ModifierMagnitude.GetSetByCallerFloat().DataTag == MagnitudeTag;
+						});
+
+				if (!bHasMatchingModifier)
+				{
+					Context.AddError(FText::FromString(TEXT("MagnitudeTag: GameplayEffect의 SetByCaller 태그와 일치하지 않습니다.")));
+
+					bIsValid = false;
+				}
+			}
+		}
 	}
 
 	//SetByCaller 태그 지정시 해당 수치를 전달받을 GameplayEffect 필요
@@ -229,8 +367,9 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 
 		// 보상은 강화 단계가 없으므로 항상 1단계 기준으로 평가한다.
 		// 고정값과 CurveTable 기반 설정을 모두 지원한다.
-		const bool bEvaluated = Magnitude.EvaluateCurveAtLevel(RewardValue,EvaluatedCurve,1.0f,TEXT("FAugmentRow::IsDataValid"),
-			false);
+		const bool bEvaluated = Magnitude.EvaluateCurveAtLevel(RewardValue, EvaluatedCurve, 1.0f,
+		                                                       TEXT("FAugmentRow::IsDataValid"),
+		                                                       false);
 
 		// 수치 조회 실패, NaN, 무한대 및 0 이하 보상을 차단한다.
 		if (!bEvaluated || !FMath::IsFinite(RewardValue) || RewardValue <= 0.0f)

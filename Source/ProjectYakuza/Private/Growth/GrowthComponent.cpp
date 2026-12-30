@@ -9,6 +9,8 @@
 #include "Curves/RealCurve.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Abilities/GameplayAbility.h"
+#include "GameplayAbilitySpec.h"
 #include "AbilitySystem/AugmentTags.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "GameplayEffect.h"
@@ -871,22 +873,153 @@ bool UGrowthComponent::CanSelectAugment(FName AugmentId) const
 	return CanOfferAugment(AugmentId, *Row);
 }
 
+bool UGrowthComponent::TryBuildWeaponMods(const TMap<FName, int32>& Ranks, FWeaponMods& OutMods) const
+{
+	// 기존 캐시를 재사용하면 강화 수치가 중복 누적될 수 있으므로
+	// 항상 기본 무기 상태에서 계산을 시작한다.
+	FWeaponMods Result;
+
+	// 보유한 증강이 없으면 기본 무기 수치를 반환한다.
+	if (Ranks.IsEmpty())
+	{
+		OutMods = Result;
+
+		return true;
+	}
+
+	// 보유 증강의 정의를 조회할 데이터테이블을 검증한다.
+	if (!IsValid(AugmentTable) || AugmentTable->GetRowStruct() != FAugmentRow::StaticStruct())
+	{
+		return false;
+	}
+
+	// TMap의 내부 저장 순서에 의존하지 않도록
+	// 증강 ID를 정렬하여 계산 순서를 고정한다.
+	TArray<FName> AugmentIds;
+	Ranks.GenerateKeyArray(AugmentIds);
+	AugmentIds.Sort(FNameLexicalLess());
+
+	for (const FName& AugmentId : AugmentIds)
+	{
+		// 현재 보유한 증강의 강화 단계를 조회한다.
+		const int32 Rank = Ranks.FindRef(AugmentId);
+
+		if (AugmentId.IsNone() || Rank < 1)
+		{
+			return false;
+		}
+
+		// 기존 증강 데이터테이블에서 증강 정의를 조회한다.
+		const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(
+			AugmentId, TEXT("UGrowthComponent::TryBuildWeaponMods"), false);
+
+		if (!Row || Rank > Row->MaxRank)
+		{
+			return false;
+		}
+
+		// 무기 개조가 없는 일반 증강은 계산 대상에서 제외한다.
+		if (Row->WeaponMod.IsNull())
+		{
+			continue;
+		}
+
+		// 현재 무기 개조는 패시브 증강에만 허용한다.
+		if (Row->Kind != EAugmentKind::Passive)
+		{
+			return false;
+		}
+
+		const FDataTableRowHandle& Handle = Row->WeaponMod;
+
+		// 잘못된 데이터테이블 및 불완전한 행 참조를 차단한다.
+		if (!IsValid(Handle.DataTable.Get()) || Handle.RowName.IsNone()
+			|| Handle.DataTable->GetRowStruct() != FWeaponModRow::StaticStruct())
+		{
+			return false;
+		}
+
+		// 증강에 연결된 무기 개조 설정을 조회한다.
+		const FWeaponModRow* WeaponRow = Handle.DataTable->FindRow<FWeaponModRow>(
+			Handle.RowName, TEXT("UGrowthComponent::TryBuildWeaponMods"), false);
+
+		if (!WeaponRow)
+		{
+			return false;
+		}
+
+		// 현재 강화 단계에 해당하는 수치만 계산한다.
+		// 이전 강화 단계의 수치는 별도로 누적하지 않는다.
+		FWeaponMods EvaluatedMods;
+
+		if (!WeaponRow->Evaluate(Rank, EvaluatedMods))
+		{
+			return false;
+		}
+
+		// 기존에 구현한 무기 개조 결합 규칙을 재사용한다.
+		if (!Result.TryCombine(EvaluatedMods))
+		{
+			return false;
+		}
+	}
+
+	// 모든 증강의 계산에 성공한 경우에만 결과를 전달한다.
+	OutMods = Result;
+
+	return true;
+}
+
 bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32 NewRank)
 {
-	// 패시브 증강의 효과 적용에 필요한 데이터를 확인
-	if (Row.Kind != EAugmentKind::Passive || !Row.EffectClass || !Row.MagnitudeTag.IsValid() || NewRank < 1 || NewRank > Row.MaxRank)
+	// 패시브 증강의 공통 적용 조건을 확인한다.
+	if (AugmentId.IsNone() || Row.Kind != EAugmentKind::Passive || NewRank < 1 || NewRank > Row.MaxRank)
 	{
 		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive data: %s"),*AugmentId.ToString());
 
 		return false;
 	}
 
-	// 기존 캐릭터가 보유한 AbilitySystemComponent를 조회
+	const bool bHasAbility = Row.AbilityClass != nullptr;
+	const bool bHasEffect = Row.EffectClass != nullptr;
+	const bool bHasWeaponMod = !Row.WeaponMod.IsNull();
+
+	// GA와 GE의 동시 지정 및 적용할 효과가 없는 증강을 차단한다.
+	// 무기 개조는 GA 또는 GE와 함께 지정할 수 있다.
+	if ((bHasAbility && bHasEffect) || (!bHasAbility && !bHasEffect && !bHasWeaponMod))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid passive application type: %s"),*AugmentId.ToString());
+
+		return false;
+	}
+
+	// 순수 무기 개조 증강은 별도의 GAS 효과를 적용하지 않는다.
+	// 무기 개조 사전 계산 및 최종 캐시 갱신은 TrySelectAugment에서 처리한다.
+	if (!bHasAbility && !bHasEffect)
+	{
+		return true;
+	}
+
+	// 캐릭터가 기존에 보유한 ASC를 재사용한다.
 	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
 
 	if (!IsValid(ASC))
 	{
 		UE_LOG(LogTemp, Warning,TEXT("[Growth] AbilitySystemComponent not found."));
+
+		return false;
+	}
+
+	// 조건부 패시브는 GameplayAbility 지급 및 강화 로직으로 전달한다.
+	if (bHasAbility)
+	{
+		return ApplyPassiveAbility(AugmentId, Row, NewRank, ASC);
+	}
+
+	// 지속형 패시브는 SetByCaller 태그가 필요하다.
+	if (!Row.MagnitudeTag.IsValid())
+	{
+		UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive magnitude tag: %s"),*AugmentId.ToString());
 
 		return false;
 	}
@@ -999,6 +1132,90 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 		NewRank,Magnitude);
 
 	return true;
+}
+
+bool UGrowthComponent::ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Row,int32 NewRank,UAbilitySystemComponent* ASC)
+{
+    // GameplayAbility 지급 및 강화는 권한을 가진 ASC에서 처리한다.
+    if (!IsValid(ASC) || !ASC->IsOwnerActorAuthoritative())
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability requires authority: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 추상 Ability 및 GE 전용 수치 태그가 지정된 데이터를 차단한다.
+    if (!Row.AbilityClass || Row.AbilityClass->HasAnyClassFlags(CLASS_Abstract) || Row.MagnitudeTag.IsValid())
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Invalid passive ability data: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 동일 증강으로 지급한 기존 Ability가 있는지 확인한다.
+    if (const FGameplayAbilitySpecHandle* ExistingHandle = PassiveAbilities.Find(AugmentId))
+    {
+        // ASC에 실제로 등록된 Ability 정보를 조회한다.
+        FGameplayAbilitySpec* ExistingSpec = ASC->FindAbilitySpecFromHandle(*ExistingHandle);
+
+        if (ExistingSpec)
+        {
+            // 다른 Ability나 성장 시스템 외부에서 지급한
+            // Ability를 잘못 강화하지 않도록 확인한다.
+            if (!IsValid(ExistingSpec->Ability) || ExistingSpec->Ability->GetClass() != Row.AbilityClass.Get() ||
+                ExistingSpec->SourceObject.Get() != this || ExistingSpec->PendingRemove || ExistingSpec->RemoveAfterActivation)
+            {
+                UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability mismatch: %s"),*AugmentId.ToString());
+
+                return false;
+            }
+
+            // 중복 지급 없이 기존 Ability의 강화 단계만 갱신한다.
+            ExistingSpec->Level = NewRank;
+
+            // 변경된 AbilitySpec을 GAS의 복제 대상에 반영한다.
+            ASC->MarkAbilitySpecDirty(*ExistingSpec);
+
+            UE_LOG(LogTemp, Log,TEXT("[Growth] Passive ability upgraded: %s | Rank=%d"),*AugmentId.ToString(),NewRank);
+
+            return true;
+        }
+
+        // 외부 요인으로 제거된 Ability의 오래된 핸들을 정리한다.
+        PassiveAbilities.Remove(AugmentId);
+    }
+
+    // 기본 지급 Ability 또는 다른 증강이 같은 클래스를 사용 중이면
+    // 중복 지급하거나 외부 Ability를 임의로 강화하지 않는다.
+    if (ASC->FindAbilitySpecFromClass(Row.AbilityClass))
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Passive ability already granted: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 성장 컴포넌트를 지급 출처로 기록한다.
+    // 조건부 패시브는 직접 입력으로 실행하지 않으므로
+    // 별도의 입력 ID를 할당하지 않는다.
+    const FGameplayAbilitySpec NewSpec(Row.AbilityClass,NewRank,INDEX_NONE,this);
+
+    // 캐릭터가 보유한 기존 ASC에 Ability를 지급한다.
+    const FGameplayAbilitySpecHandle NewHandle = ASC->GiveAbility(NewSpec);
+
+    // 지급 실패 시 강화 단계 및 선택권이 변경되지 않도록 한다.
+    if (!NewHandle.IsValid())
+    {
+        UE_LOG(LogTemp, Warning,TEXT("[Growth] Failed to grant passive ability: %s"),*AugmentId.ToString());
+
+        return false;
+    }
+
+    // 이후 중복 획득 및 강화 처리에 사용할 핸들을 저장한다.
+    PassiveAbilities.Add(AugmentId, NewHandle);
+
+    UE_LOG(LogTemp, Log,TEXT("[Growth] Passive ability granted: %s | Rank=%d"),*AugmentId.ToString(),NewRank);
+
+    return true;
 }
 
 bool UGrowthComponent::ApplyReward(FName AugmentId, const FAugmentRow& Row)
@@ -1212,6 +1429,31 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	// 일반 증강만 기존 보유 단계에서 한 단계 증가시킨다.
 	const int32 NewRank = bReward ? 0 : GetAugmentRank(AugmentId) + 1;
 
+	// 무기 개조가 포함된 패시브를 선택했을 때만 재계산한다.
+	const bool bUpdatesWeaponMods = Row->Kind == EAugmentKind::Passive && !Row->WeaponMod.IsNull();
+
+	// 실제 선택이 확정되기 전까지 계산 결과를 임시 보관한다.
+	FWeaponMods NextWeaponMods;
+
+	if (bUpdatesWeaponMods)
+	{
+		// 기존 보유 상태를 변경하지 않고
+		// 증강 획득 또는 강화 이후의 상태를 미리 구성한다.
+		TMap<FName, int32> NextRanks = AugmentRanks;
+
+		// 이미 보유한 증강은 기존 단계를 새로운 단계로 교체한다.
+		NextRanks.Add(AugmentId, NewRank);
+
+		// GAS 효과를 적용하기 전에 무기 개조 계산 가능 여부를 확인한다.
+		// 계산 실패 시 기존 보유 상태와 선택권을 유지한다.
+		if (!TryBuildWeaponMods(NextRanks, NextWeaponMods))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Growth] Failed to build weapon mods: %s | Rank=%d"),*AugmentId.ToString(), NewRank);
+
+			return false;
+		}
+	}
+
 	bool bApplied = false;
 
 	// 증강 종류에 따라 효과 적용 방식을 구분
@@ -1245,6 +1487,13 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	if (!bReward)
 	{
 		AugmentRanks.Add(AugmentId, NewRank);
+	}
+
+	// 무기 개조 계산 및 기존 패시브 적용에 모두 성공한 경우에만
+	// 실제 공격에서 사용할 최종 캐시를 갱신한다.
+	if (bUpdatesWeaponMods)
+	{
+		CachedWeaponMods = NextWeaponMods;
 	}
 
 	// 선택이 완료된 후보 목록을 제거

@@ -174,6 +174,12 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "GAS")
     FScalableFloat Magnitude;
 
+	// 패시브 증강에 적용할 무기 개조 데이터.
+	// 순수 무기 개조 또는 기존 GAS 효과와의 복합 적용에 사용한다.
+	// 지정하지 않은 경우 기존 증강의 적용 방식을 유지한다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weapon", meta = (RowType = "/Script/ProjectYakuza.WeaponModRow"))
+	FDataTableRowHandle WeaponMod;
+
 #if WITH_EDITOR
 	/**
 	 * 에디터에서 증강 데이터의 유효성을 검사한다.

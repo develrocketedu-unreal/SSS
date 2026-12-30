@@ -5,12 +5,15 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Growth/AugmentTypes.h"
+#include "Growth/WeaponModTypes.h"
 #include "Growth/UI/AugmentCardData.h"
 #include "ActiveGameplayEffectHandle.h"
+#include "GameplayAbilitySpecHandle.h"
 #include "GrowthComponent.generated.h"
 
 class UDataTable;
 class UCurveTable;
+class UAbilitySystemComponent;
 
 // 경험치 획득 후 현재 경험치와 다음 레벨 요구 경험치를 전달한다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnXPChanged, int32, CurrentXP, int32, RequiredXP);
@@ -117,6 +120,20 @@ public:
 	int32 GetAugmentRank(FName AugmentId) const;
 
 	/**
+	 * 현재 보유 중인 무기 개조 증강의 최종 계산 결과를 반환한다.
+	 *
+	 * 데이터테이블 조회 및 강화 단계별 재계산을 수행하지 않고
+	 * 증강 변경 시 갱신된 캐시를 반환한다.
+	 *
+	 * @return 현재 적용 중인 무기 개조 수치
+	 */
+	UFUNCTION(BlueprintPure, Category = "Growth|Weapon")
+	FWeaponMods GetWeaponMods() const
+	{
+		return CachedWeaponMods;
+	}
+
+	/**
 	 * 현재 선택 후보의 카드 표시 데이터를 생성한다.
 	 *
 	 * 증강의 정적 정보와 현재 보유 단계, 다음 단계의 효과 수치를 조회한다.
@@ -149,6 +166,14 @@ public:
 	FOnChoicesChanged OnChoicesChanged;
 
 private:
+#if !UE_BUILD_SHIPPING && !UE_BUILD_TEST
+
+	// 개발용 콘솔 명령어에서 기존 증강 후보 및 선택 처리에 접근한다.
+	// Shipping 및 Test 빌드에서는 디버그 접근 권한을 제거한다.
+	friend struct FGrowthDebugCommands;
+
+#endif
+
 #if WITH_DEV_AUTOMATION_TESTS
 	// 증강 추첨 무결성 테스트.
 	// 실제 데이터테이블 및 플레이어 상태 설정을 허용
@@ -179,6 +204,21 @@ private:
 	// 증강 카드 표시 데이터와 조회 과정의 상태 보존 검증.
 	friend class FAugmentCardDataTest;
 
+	// 조건부 패시브 GameplayAbility 최초 지급 검증
+	friend class FAugmentPassiveAbilityGrantTest;
+
+	// 조건부 패시브 GameplayAbility 중복 지급 방지 및 강화 검증
+	friend class FAugmentPassiveAbilityUpgradeTest;
+
+	// 외부 시스템이 지급한 GameplayAbility 중복 지급 차단 검증
+	friend class FAugmentExternalAbilityTest;
+
+	// 외부에서 제거된 GameplayAbility의 오래된 핸들 복구 검증
+	friend class FAugmentStaleAbilityHandleTest;
+
+	// 무기 개조 재계산 및 캐싱 테스트의 공통 환경 구성
+	friend struct FWeaponModTestContext;
+
 #endif
 
 	UPROPERTY(EditDefaultsOnly, Category = "Growth|Data")
@@ -199,6 +239,12 @@ private:
 	UPROPERTY(VisibleInstanceOnly, Category = "Growth|Augment")
 	TMap<FName, int32> AugmentRanks;
 
+	// 현재 보유한 무기 개조 증강의 최종 계산 결과.
+	// 증강 획득 및 강화 시 갱신하며 기본 공격에서는 캐시를 재사용한다.
+	// 플레이 중 생성되는 파생 데이터이므로 에셋에 저장하지 않는다.
+	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Weapon")
+	FWeaponMods CachedWeaponMods;
+
 	// 현재 플레이어에게 제시된 증강 후보 목록.
 	// 선택이 완료될 때까지 동일한 후보를 유지, UI를 다시 열더라도 임의로 재추첨되지 않도록 관리
 	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Growth|Augment")
@@ -209,6 +255,12 @@ private:
 	// 동일 증강 재획득 시 기존 효과의 수치를 갱신하는 데 사용
 	UPROPERTY(Transient)
 	TMap<FName, FActiveGameplayEffectHandle> ActiveEffects;
+
+	// 조건부 패시브 증강으로 지급한 GameplayAbility의 핸들.
+	// Key는 DT_Augment의 RowName.
+	// 동일 증강 재획득 시 기존 Ability의 강화 단계를 갱신한다.
+	UPROPERTY(Transient)
+	TMap<FName, FGameplayAbilitySpecHandle> PassiveAbilities;
 
 	// 증강 적용 과정에서 발생하는 이벤트에 의해 동일한 선택 요청이 재진입하는 것을 방지한
 	bool bSelectingAugment = false;
@@ -272,17 +324,45 @@ private:
 	bool FillFallbacks(TArray<FName>& InOutOffers, TArray<FName>& Fallbacks);
 
 	/**
+	 * 지정된 증강 보유 목록을 기준으로 최종 무기 개조 수치를 계산한다.
+	 *
+	 * 증강 ID를 정렬하여 계산 순서를 고정하고,
+	 * 각 증강의 현재 강화 단계에 해당하는 수치만 결합한다.
+	 *
+	 * 계산 도중 오류가 발생하면 기존 캐시와 출력값을 변경하지 않는다.
+	 *
+	 * @param Ranks 계산 대상 증강 ID 및 강화 단계
+	 * @param OutMods 계산에 성공한 최종 무기 개조 수치
+	 * @return 전체 무기 개조 계산 성공 여부
+	 */
+	bool TryBuildWeaponMods(const TMap<FName, int32>& Ranks, FWeaponMods& OutMods) const;
+
+	/**
 	 * 패시브 증강의 GameplayEffect를 적용하거나 갱신한다.
-	*
-	* 최초 획득 시 새로운 GameplayEffect를 적용하고,
-	* 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
-	*
-	* @param AugmentId 증강의 RowName
+	 *
+	 * 최초 획득 시 새로운 GameplayEffect를 적용하고,
+	 * 재획득 시 기존 효과의 SetByCaller 수치를 갱신한다.
+	 *
+	 * @param AugmentId 증강의 RowName
 	 * @param Row 증강 정의 데이터
 	 * @param NewRank 적용할 강화 단계
-	* @return 효과 적용 또는 갱신 성공 여부
-	*/
+	 * @return 효과 적용 또는 갱신 성공 여부
+	 */
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
+
+	/**
+	 * 조건부 패시브 증강의 GameplayAbility를 지급하거나 강화한다.
+	 *
+	 * 최초 획득 시 Ability를 지급하고 지급 핸들을 저장한다.
+	 * 중복 획득 시 기존 Ability의 Level만 갱신한다.
+	 *
+	 * @param AugmentId 증강 데이터테이블의 RowName
+	 * @param Row 적용할 증강 데이터
+	 * @param NewRank 적용할 강화 단계
+	 * @param ASC 플레이어가 소유한 AbilitySystemComponent
+	 * @return Ability 지급 또는 강화 성공 여부
+	 */
+	bool ApplyPassiveAbility(FName AugmentId,const FAugmentRow& Row,int32 NewRank,UAbilitySystemComponent* ASC);
 
 	// 즉시 적용 또는 기간제 대체 보상을 지급한다.
 	// 강화 단계와 지속형 패시브 효과 목록에는 등록하지 않는다.
