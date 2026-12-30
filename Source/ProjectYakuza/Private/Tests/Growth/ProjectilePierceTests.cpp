@@ -6,6 +6,25 @@
 #include "Character/EnemyCharacter.h"
 #include "Engine/World.h"
 
+// 실제 Mass 적 충돌 후보 탐색 검증
+#include "Combat/Projectile/ProjectileCollision.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
+#include "Combat/Enemy/EnemySpawner.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
+#include "Combat/Enemy/EnemySweep.h"
+#include "Combat/Wave/StageWaveData.h"
+
+// 실제 Mass 적 생성에 필요한 메시 및 내비게이션
+#include "Engine/SkeletalMesh.h"
+#include "NavMesh/RecastNavMesh.h"
+
+// 기존 성장 자동화 테스트의 월드 생성 및 정리 기능
+#include "GrowthTestHelpers.h"
+#include "Misc/ScopeExit.h"
+
+// 비정상적인 부동소수점 입력 검증
+#include <limits>
+
 // 피격 이력 테스트 전용 헬퍼 함수.
 namespace ProjectilePierceTest
 {
@@ -367,6 +386,478 @@ bool FProjectileHitHistoryMassIdentityTest::RunTest(const FString& Parameters)
 		bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
+}
+
+/**
+ * 실제 Mass 적을 대상으로 투사체 충돌 후보 탐색을 검증한다.
+ *
+ * 각 테스트 조건은 독립적인 월드를 사용하며,
+ * 피해 적용 및 투사체 제거는 검증 범위에서 제외한다.
+ */
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FProjectileMassCollectTest, "ProjectYakuza.Growth.ProjectilePierce.MassCollect",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter
+)
+
+void FProjectileMassCollectTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
+{
+	// 자동화 테스트 창에서 각각 독립적으로 실행할 수 있도록
+	// 검증 조건별 이름과 실행 매개변수를 등록한다.
+	const TCHAR* Cases[] =
+	{
+		TEXT("Empty"),
+		TEXT("Single"),
+		TEXT("Order"),
+		TEXT("IgnoreHistory"),
+		TEXT("Before"),
+		TEXT("Overlap"),
+		TEXT("Invalid"),
+		TEXT("Overflow")
+	};
+
+	for (const TCHAR* CaseName : Cases)
+	{
+		OutBeautifiedNames.Add(CaseName);
+		OutTestCommands.Add(CaseName);
+	}
+}
+
+bool FProjectileMassCollectTest::RunTest(const FString& Parameters)
+{
+	using namespace ProjectileCollision;
+
+	// 실제 게임 맵과 분리된 독립 테스트 월드를 생성한다.
+	UWorld* World = GrowthTest::CreateTestWorld();
+
+	if (!TestNotNull(TEXT("Mass 충돌 테스트 월드 생성"), World))
+	{
+		return false;
+	}
+
+	// 테스트 도중 실패하더라도 생성된 월드를 정리한다.
+	ON_SCOPE_EXIT
+	{
+		GrowthTest::DestroyTestWorld(World);
+	};
+
+	// 실제 프로젝트의 Mass 적 관리 기능을 사용한다.
+	UMassEnemySubsystem* Mass = World->GetSubsystem<UMassEnemySubsystem>();
+
+	if (!TestNotNull(TEXT("Mass 적 서브시스템 조회"), Mass))
+	{
+		return false;
+	}
+
+	if (!TestEqual(TEXT("초기 Mass 적 수"), Mass->Count(), 0))
+	{
+		return false;
+	}
+
+	// 모든 테스트에 동일한 투사체 이동 조건을 사용한다.
+	const FVector Start(0.0, 0.0, 100.0);
+	const FVector End(1000.0, 0.0, 100.0);
+
+	// 적 반경 42cm와 합산하면 충돌 반경이 50cm가 된다.
+	FProjectileData Projectile;
+	Projectile.CollisionRadius = 8.0f;
+	Projectile.RemainingPierceCount = 3;
+
+	FMassHitList Hits;
+
+	bool bPassed = true;
+
+	// 기본적으로 이동 구간 전체를 탐색한다.
+	// NoHit은 기존 EnemySweep에서 사용하는 충돌 없음 값이다.
+	auto Collect = [&](double Before = EnemySweep::NoHit)
+	{
+		CollectMassHits(*Mass, Projectile, Start, End, Before, Hits);
+	};
+
+	// 적이 없는 환경에서도 이전 탐색 결과가 제거되어야 한다.
+	if (Parameters == TEXT("Empty"))
+	{
+		// 이전 투사체의 결과가 남아 있는 상황을 재현한다.
+		Hits.AddDefaulted();
+
+		Collect();
+
+		bPassed &= TestEqual(TEXT("적이 없는 경우 충돌 후보 수"), Hits.Num(), 0);
+
+		bPassed &= TestEqual(TEXT("탐색 이후 관통 횟수 유지"), Projectile.RemainingPierceCount, 3);
+
+		return bPassed;
+	}
+
+	// 실제 Mass 적의 표시 자원과 설정을 관리할 스포너를 생성한다.
+	AEnemySpawner* Spawner = World->SpawnActor<AEnemySpawner>();
+
+	if (!TestNotNull(TEXT("Mass 적 스포너 생성"), Spawner))
+	{
+		return false;
+	}
+
+	// 기존 Mass 피격 테스트와 동일한 적 설정을 사용한다.
+	FMassEnemyDefinition Definition;
+
+	Definition.MaxHealth = 100.0f;
+	Definition.Radius = 42.0f;
+	Definition.HalfHeight = 88.0f;
+
+	// 충돌 탐색 검증과 관계없는 경험치 드롭을 비활성화한다.
+	Definition.XP = 0;
+	Definition.OrbClass = nullptr;
+
+	// 실제 프로젝트에서 사용 중인 몬스터 메시를 재사용한다.
+	Definition.Mesh = LoadObject<USkeletalMesh>(
+		nullptr,
+		TEXT("/Game/Game/Enemies/Megaspikan/MegaspikanLarvae/Meshes/SK_MegaspikanLarvae.SK_MegaspikanLarvae"));
+
+	if (!TestNotNull(TEXT("Mass 적 메시 로드"), Definition.Mesh.Get()))
+	{
+		return false;
+	}
+
+	if (!TestTrue(TEXT("Mass 적 정의 검증"), Definition.IsConfigured()))
+	{
+		return false;
+	}
+
+	// 기본 체력 및 공격력 배율을 사용한다.
+	const FEnemyStatScaling Scaling;
+
+	// 이동과 경로 탐색을 수행하지 않으므로
+	// 기존 테스트와 동일하게 읽기 전용 기본 객체를 사용한다.
+	const ARecastNavMesh* Nav = GetDefault<ARecastNavMesh>();
+
+	if (!TestNotNull(TEXT("내비게이션 기본 객체 조회"), Nav))
+	{
+		return false;
+	}
+
+	// 지정한 X 좌표에 실제 Mass 적을 생성한다.
+	// Spawn 내부에서 기존 공간 Grid 등록까지 수행된다.
+	auto SpawnEnemyAt = [&](double X) -> FEnemyTarget
+	{
+		const FVector Location(X, 0.0, 100.0);
+
+		return Mass->Spawn(*Spawner, Definition, Scaling, Location, *Nav);
+	};
+
+	// 한 마리의 적과 충돌하는 위치 및 시각을 검증한다.
+	if (Parameters == TEXT("Single"))
+	{
+		const FEnemyTarget Enemy = SpawnEnemyAt(500.0);
+
+		if (!TestTrue(TEXT("단일 Mass 적 생성"), Enemy.IsSet()))
+		{
+			return false;
+		}
+
+		Collect();
+
+		// 배열 접근 전에 반드시 후보 수를 검증한다.
+		if (!TestEqual(TEXT("단일 충돌 후보 수"), Hits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("생성한 적과 충돌 대상 일치"), Hits[0].Target == Enemy);
+
+		// (500 - 42 - 8) / 1000 = 0.45
+		bPassed &= TestTrue(TEXT("최초 충돌 시각"),
+			FMath::IsNearlyEqual(Hits[0].Time, 0.45, 0.000001));
+
+		// 후보 탐색 단계에서는 관통 상태가 변경되지 않아야 한다.
+		bPassed &= TestEqual(TEXT("관통 횟수 유지"), Projectile.RemainingPierceCount, 3);
+
+		bPassed &= TestFalse(TEXT("탐색만으로 피격 이력이 생성되지 않음"), Projectile.HasHitHistory());
+
+		// 실제 피해가 적용되지 않았는지 Mass 체력을 확인한다.
+		float Health = -1.0f;
+
+		Mass->Visit(Start, End, Projectile.CollisionRadius,
+			[&](FMassEntityHandle Entity, const FEnemySimulationFragment& Fragment)
+			{
+				if (Entity == Enemy.Entity)
+				{
+					Health = Fragment.Health;
+				}
+			});
+
+		bPassed &= TestEqual(TEXT("탐색 이후 적 체력 유지"), Health, 100.0f);
+
+		return bPassed;
+	}
+
+	// 적 생성 순서와 관계없이 최초 충돌 순서로 정렬되는지 검증한다.
+	if (Parameters == TEXT("Order"))
+	{
+		const FEnemyTarget FarEnemy = SpawnEnemyAt(800.0);
+		const FEnemyTarget NearEnemy = SpawnEnemyAt(200.0);
+		const FEnemyTarget MiddleEnemy = SpawnEnemyAt(500.0);
+
+		if (!TestTrue(TEXT("정렬 검증용 적 생성"), FarEnemy.IsSet() && NearEnemy.IsSet() && MiddleEnemy.IsSet()))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("정렬 대상 후보 수"), Hits.Num(), 3))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("첫 번째 충돌은 가까운 적"), Hits[0].Target == NearEnemy);
+
+		bPassed &= TestTrue(TEXT("두 번째 충돌은 중간 적"), Hits[1].Target == MiddleEnemy);
+
+		bPassed &= TestTrue(TEXT("세 번째 충돌은 먼 적"), Hits[2].Target == FarEnemy);
+
+		// 실제 충돌 시각까지 함께 검증한다.
+		bPassed &= TestTrue(TEXT("가까운 적 충돌 시각"),
+			FMath::IsNearlyEqual(Hits[0].Time, 0.15, 0.000001));
+
+		bPassed &= TestTrue(TEXT("중간 적 충돌 시각"),
+			FMath::IsNearlyEqual(Hits[1].Time, 0.45, 0.000001));
+
+		bPassed &= TestTrue(TEXT("먼 적 충돌 시각"),
+			FMath::IsNearlyEqual(Hits[2].Time, 0.75, 0.000001));
+
+		return bPassed;
+	}
+
+	// 관통 횟수가 소진됐더라도 기존 피격 대상은 제외해야 한다.
+	if (Parameters == TEXT("IgnoreHistory"))
+	{
+		const FEnemyTarget FirstEnemy = SpawnEnemyAt(200.0);
+		const FEnemyTarget SecondEnemy = SpawnEnemyAt(500.0);
+
+		if (!TestTrue(TEXT("피격 이력 검증용 적 생성"), FirstEnemy.IsSet() && SecondEnemy.IsSet()))
+		{
+			return false;
+		}
+
+		// 이전 프레임에서 마지막 관통 횟수를 소비한 상황을 재현한다.
+		Projectile.RemainingPierceCount = 1;
+
+		if (!TestTrue(TEXT("첫 번째 적 관통 기록"), Projectile.TryRecordPierce(FirstEnemy)))
+		{
+			return false;
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("기존 피격 대상 제외 후 후보 수"),
+			Hits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("새로운 적만 후보에 포함"), Hits[0].Target == SecondEnemy);
+
+		bPassed &= TestTrue(TEXT("기존 피격 이력 유지"), Projectile.HasHitTarget(FirstEnemy));
+
+		bPassed &= TestFalse(TEXT("후보 탐색만으로 새로운 피격 이력 생성 금지"), Projectile.HasHitTarget(SecondEnemy));
+
+		bPassed &= TestEqual(TEXT("소진된 관통 횟수 유지"), Projectile.RemainingPierceCount, 0);
+
+		return bPassed;
+	}
+
+	// 월드 충돌 시각 이전에 충돌하는 적만 반환해야 한다.
+	if (Parameters == TEXT("Before"))
+	{
+		const FEnemyTarget FrontEnemy = SpawnEnemyAt(200.0);
+		const FEnemyTarget BoundaryEnemy = SpawnEnemyAt(550.0);
+		const FEnemyTarget BehindEnemy = SpawnEnemyAt(800.0);
+
+		if (!TestTrue(TEXT("벽 충돌 검증용 적 생성"),
+			FrontEnemy.IsSet() && BoundaryEnemy.IsSet() && BehindEnemy.IsSet()))
+		{
+			return false;
+		}
+
+		// 이동 구간의 정확히 절반에서 벽에 충돌하는 상황이다.
+		Collect(0.5);
+
+		if (!TestEqual(TEXT("벽 이전 충돌 후보 수"), Hits.Num(), 1))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("벽 앞의 적만 충돌 후보에 포함"), Hits[0].Target == FrontEnemy);
+
+		// 상한을 조금 늘리면 기존 경계 대상이 포함되어야 한다.
+		Collect(0.51);
+
+		if (!TestEqual(TEXT("경계 확장 이후 후보 수"), Hits.Num(), 2))
+		{
+			return false;
+		}
+
+		bPassed &= TestTrue(TEXT("기존 경계 대상 포함"), Hits[1].Target == BoundaryEnemy);
+
+		return bPassed;
+	}
+
+	// 동일한 시각에 충돌하는 적의 정렬 일관성을 검증한다.
+	if (Parameters == TEXT("Overlap"))
+	{
+		TArray<FEnemyTarget> Enemies;
+
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			const FEnemyTarget Enemy = SpawnEnemyAt(500.0);
+
+			if (!TestTrue(TEXT("중첩 Mass 적 생성"), Enemy.IsSet()))
+			{
+				return false;
+			}
+
+			Enemies.Add(Enemy);
+		}
+
+		// 동일한 입력에 대해 반복 실행해도 결과가 유지되어야 한다.
+		for (int32 Repeat = 0; Repeat < 10; ++Repeat)
+		{
+			Collect();
+
+			if (!TestEqual(TEXT("중첩 충돌 후보 수"), Hits.Num(), 3))
+			{
+				return false;
+			}
+
+			for (int32 Index = 0; Index < Hits.Num(); ++Index)
+			{
+				bPassed &= TestTrue(TEXT("생성한 대상만 반환"), Enemies.Contains(Hits[Index].Target));
+
+				bPassed &= TestTrue(TEXT("동일한 최초 충돌 시각"),
+					FMath::IsNearlyEqual(Hits[Index].Time, 0.45, 0.000001));
+
+				if (Index > 0)
+				{
+					// 핸들 전체 값을 비교하여 중복 및 정렬을 검증한다.
+					bPassed &= TestTrue(TEXT("동시 충돌 대상의 핸들 오름차순 정렬"),
+						Hits[Index - 1].Target.Entity.AsNumber() < Hits[Index].Target.Entity.AsNumber());
+				}
+			}
+		}
+
+		return bPassed;
+	}
+
+	// 비정상 입력을 차단하고 기존 탐색 결과를 초기화하는지 검증한다.
+	if (Parameters == TEXT("Invalid"))
+	{
+		const FEnemyTarget Enemy = SpawnEnemyAt(500.0);
+
+		if (!TestTrue(TEXT("잘못된 입력 검증용 적 생성"), Enemy.IsSet()))
+		{
+			return false;
+		}
+
+		// 정상적인 조건에서는 충돌 후보가 존재해야 한다.
+		Collect();
+
+		if (!TestEqual(TEXT("정상 입력 기준 후보 수"), Hits.Num(), 1))
+		{
+			return false;
+		}
+
+		// 매 검증마다 이전 탐색 결과가 남아 있는 상황을 재현한다.
+		auto CheckInvalid = [&](float Radius, double Before, const TCHAR* Description)
+		{
+			Projectile.CollisionRadius = Radius;
+
+			Hits.Reset();
+			Hits.AddDefaulted();
+
+			Collect(Before);
+
+			bPassed &= TestEqual(Description, Hits.Num(), 0);
+		};
+
+		CheckInvalid(0.0f, 2.0, TEXT("충돌 반경 0 차단"));
+
+		CheckInvalid(-1.0f, 2.0, TEXT("음수 충돌 반경 차단"));
+
+		CheckInvalid(std::numeric_limits<float>::quiet_NaN(), 2.0, TEXT("NaN 충돌 반경 차단"));
+
+		CheckInvalid(std::numeric_limits<float>::infinity(), 2.0, TEXT("무한대 충돌 반경 차단"));
+
+		CheckInvalid(8.0f, 0.0, TEXT("충돌 상한 0 차단"));
+
+		CheckInvalid(8.0f, -1.0, TEXT("음수 충돌 상한 차단"));
+
+		CheckInvalid(8.0f, std::numeric_limits<double>::quiet_NaN(), TEXT("NaN 충돌 상한 차단"));
+
+		CheckInvalid(8.0f, std::numeric_limits<double>::infinity(), TEXT("무한대 충돌 상한 차단"));
+
+		// 잘못된 입력 이후 정상적인 탐색이 가능한지 확인한다.
+		Projectile.CollisionRadius = 8.0f;
+
+		Collect();
+
+		bPassed &= TestEqual(TEXT("정상 입력 복구 이후 후보 수"), Hits.Num(), 1);
+
+		return bPassed;
+	}
+
+	// 인라인 저장 공간을 초과해도 충돌 후보가 유실되지 않아야 한다.
+	if (Parameters == TEXT("Overflow"))
+	{
+		constexpr int32 EnemyCount = 12;
+
+		TArray<FEnemyTarget> Enemies;
+
+		// 100cm부터 80cm 간격으로 총 12마리를 생성한다.
+		for (int32 Index = 0; Index < EnemyCount; ++Index)
+		{
+			const double X = 100.0 + Index * 80.0;
+
+			const FEnemyTarget Enemy = SpawnEnemyAt(X);
+
+			if (!TestTrue(TEXT("인라인 용량 초과 검증용 적 생성"), Enemy.IsSet()))
+			{
+				return false;
+			}
+
+			Enemies.Add(Enemy);
+		}
+
+		Collect();
+
+		if (!TestEqual(TEXT("인라인 용량 초과 이후 후보 수"), Hits.Num(), EnemyCount))
+		{
+			return false;
+		}
+
+		for (int32 Index = 0; Index < EnemyCount; ++Index)
+		{
+			// 각 대상이 유실되거나 중복 등록되지 않았는지 확인한다.
+			bPassed &= TestTrue(TEXT("충돌 후보 대상 및 순서 일치"), Hits[Index].Target == Enemies[Index]);
+
+			const double ExpectedTime = (100.0 + Index * 80.0 - 50.0) / 1000.0;
+
+			bPassed &= TestTrue(TEXT("충돌 후보 시각 일치"),
+				FMath::IsNearlyEqual(Hits[Index].Time, ExpectedTime, 0.000001));
+		}
+
+		// 탐색 함수는 남은 관통 횟수와 관계없이 모든 후보를 수집한다.
+		bPassed &= TestEqual(TEXT("대량 후보 탐색 이후 관통 횟수 유지"), Projectile.RemainingPierceCount, 3);
+
+		// 같은 출력 배열을 재사용해도 이전 후보가 남지 않아야 한다.
+		Collect(0.1);
+
+		bPassed &= TestEqual(TEXT("출력 배열 재사용 이후 후보 수"), Hits.Num(), 1);
+
+		return bPassed;
+	}
+
+	// 등록되지 않은 테스트 조건이 전달되면 명시적으로 실패시킨다.
+	AddError(FString::Printf(TEXT("알 수 없는 Mass 충돌 테스트 조건: %s"), *Parameters));
+
+	return false;
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
