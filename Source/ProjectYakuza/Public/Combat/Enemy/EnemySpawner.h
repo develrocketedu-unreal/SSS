@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "Templates/SubclassOf.h"
 #include "Combat/Enemy/EnemyTarget.h"
+#include "Combat/Enemy/EnemyRank.h"
 #include "Combat/Enemy/EnemyMovementSettings.h"
 #include "EnemySpawner.generated.h"
 
@@ -35,7 +36,7 @@ public:
 	bool IsControlledBy(const ACombatManager* Manager) const;
 	// 제어권을 가진 매니저가 웨이브 데이터에서 선택한 적만 생성한다.
 	AEnemyCharacter* TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass,
-		ACombatManager* Requester, const FEnemyStatScaling& Scaling);
+		ACombatManager* Requester, const FEnemyStatScaling& Scaling, TOptional<EEnemyRank> RankOverride = {});
 	
 	UFUNCTION(BlueprintPure, Category = "Enemy Spawner")
 	int32 GetAliveEnemyCount() const;
@@ -44,6 +45,9 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	FEnemyTarget SpawnEntry(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+		const FEnemyStatScaling& Scaling, TOptional<EEnemyRank> RankOverride);
+
 	bool HasValidLocationSettings() const;
 	bool IsOutsidePlayerScreen(const APlayerController* PlayerController, const FVector& Location) const;
 
