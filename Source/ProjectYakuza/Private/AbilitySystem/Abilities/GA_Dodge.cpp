@@ -42,11 +42,9 @@ void UGA_Dodge::ActivateAbility(FGameplayAbilitySpecHandle Handle, const FGamepl
 	const FVector Feet = Character->GetCharacterMovement()->GetActorFeetLocation();
 	const double T = (Feet.Z - Origin.Z) / Ray.Z;
 	const FVector Direction = (Origin + T * Ray - Feet).GetSafeNormal2D();
-	const FGameplayTagContainer* CooldownTags = GetCooldownTags();
-	if (!FMath::IsFinite(Distance) || Distance <= 0.f || !FMath::IsFinite(Duration) || Duration <= 0.f
-		|| !CooldownTags || !CooldownTags->HasTagExact(ProjectGameplayTags::Cooldown_Dodge))
+	if (!FMath::IsFinite(Distance) || Distance <= 0.f || !FMath::IsFinite(Duration) || Duration <= 0.f)
 	{
-		UE_LOG(LogProjectYakuza, Error, TEXT("%s requires positive distance, duration and a Cooldown.Dodge effect."), *GetName());
+		UE_LOG(LogProjectYakuza, Error, TEXT("%s requires positive dodge distance and duration."), *GetName());
 		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
 		return;
 	}

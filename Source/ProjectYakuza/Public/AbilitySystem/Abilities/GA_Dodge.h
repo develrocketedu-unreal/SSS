@@ -1,13 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbility.h"
+#include "AbilitySystem/Abilities/ProjectGameplayAbility.h"
 #include "Character/DodgeTrailComponent.h"
 #include "GA_Dodge.generated.h"
 
 /** 지상에서 커서 방향으로 짧게 이동한다. 조준과 사격은 독립적으로 계속된다. */
 UCLASS()
-class PROJECTYAKUZA_API UGA_Dodge : public UGameplayAbility
+class PROJECTYAKUZA_API UGA_Dodge : public UProjectGameplayAbility
 {
 	GENERATED_BODY()
 

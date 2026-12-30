@@ -18,6 +18,7 @@ namespace ProjectGameplayTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Effect_Heal);
 
 	// Data
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Data_Cooldown);
 	// Test Data
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Data_Damage);
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(Data_Heal);
