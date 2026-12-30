@@ -30,6 +30,7 @@
 // Mass 일반 적 생성 및 체력 조회
 #include "Combat/Enemy/EnemySpawner.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "Engine/SkeletalMesh.h"
 #include "NavMesh/RecastNavMesh.h"

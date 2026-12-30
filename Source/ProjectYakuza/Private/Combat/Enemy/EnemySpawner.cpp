@@ -108,15 +108,21 @@ void AEnemySpawner::EndPlay(const EEndPlayReason::Type EndPlayReason)
 }
 
 AEnemyCharacter* AEnemySpawner::TrySpawnEnemyOfClass(TSubclassOf<AEnemyCharacter> InEnemyClass,
-    ACombatManager* Requester, const FEnemyStatScaling& Scaling)
+    ACombatManager* Requester, const FEnemyStatScaling& Scaling, TOptional<EEnemyRank> RankOverride)
 {
     FEnemySpawnEntry Entry;
     Entry.EnemyClass = InEnemyClass;
-    return TrySpawnEnemy(Entry, Requester, Scaling).Actor.Get();
+    return SpawnEntry(Entry, Requester, Scaling, RankOverride).Actor.Get();
 }
 
 FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
     const FEnemyStatScaling& Scaling)
+{
+    return SpawnEntry(Entry, Requester, Scaling, {});
+}
+
+FEnemyTarget AEnemySpawner::SpawnEntry(const FEnemySpawnEntry& Entry, ACombatManager* Requester,
+    const FEnemyStatScaling& Scaling, TOptional<EEnemyRank> RankOverride)
 {
     UWorld* World = GetWorld();
     if (!World || !HasAuthority() || !IsControlledBy(Requester) || !HasActorBegunPlay() || IsActorBeingDestroyed()
@@ -206,9 +212,14 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
     FActorSpawnParameters SpawnParams;
     SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::DontSpawnIfColliding;
     // SpawnActor 반환 전에 BeginPlay가 호출되므로 배율을 미리 전달한다.
-    SpawnParams.CustomPreSpawnInitialization = [Scaling](AActor* Actor)
+    SpawnParams.CustomPreSpawnInitialization = [Scaling, RankOverride](AActor* Actor)
     {
-        CastChecked<AEnemyCharacter>(Actor)->SpawnScaling = Scaling;
+        AEnemyCharacter* Enemy = CastChecked<AEnemyCharacter>(Actor);
+        Enemy->SpawnScaling = Scaling;
+        if (RankOverride.IsSet())
+        {
+            Enemy->EnemyRank = RankOverride.GetValue();
+        }
     };
 
     for (int32 Attempt = 0; Attempt < MaxSpawnAttempts; ++Attempt)

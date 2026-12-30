@@ -31,6 +31,7 @@ private:
 	FDodgeTrailSettings Afterimages;
 
 	TWeakObjectPtr<UDodgeTrailComponent> ActiveTrail;
+	bool bAddedPassMask = false;
 
 	UFUNCTION()
 	void FinishDodge();

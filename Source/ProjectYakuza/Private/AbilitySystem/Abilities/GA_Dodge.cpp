@@ -4,6 +4,8 @@
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Character/ProjectYakuzaCharacter.h"
+#include "Combat/Enemy/EnemyRank.h"
+#include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/RootMotionSource.h"
@@ -58,6 +60,12 @@ void UGA_Dodge::ActivateAbility(FGameplayAbilitySpecHandle Handle, const FGamepl
 	Character->DodgeAnimationInput.Emplace(Character->GetCombatMoveSpeed(), Character->GetCombatMoveDirection());
 	PC->StopMovement();
 	Character->ConsumeMovementInputVector();
+	// Pawn 채널 전체를 끄지 않고 플레이어 이동 쿼리에서 일반 적만 제외한다.
+	UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+	const auto Mask = Capsule->GetMoveIgnoreMask();
+	bAddedPassMask = (Mask & EnemyCollision::DodgePassMask) == 0;
+	Capsule->SetMoveIgnoreMask(Mask | EnemyCollision::DodgePassMask);
+
 	static const FName ForceName(TEXT("PlayerDodge"));
 	auto* Task = UAbilityTask_ApplyRootMotionConstantForce::ApplyRootMotionConstantForce(
 		this, ForceName, Direction, Distance / Duration, Duration, false, nullptr,
@@ -92,6 +100,12 @@ void UGA_Dodge::EndAbility(FGameplayAbilitySpecHandle Handle, const FGameplayAbi
 	}
 	if (AProjectYakuzaCharacter* Character = Cast<AProjectYakuzaCharacter>(ActorInfo->AvatarActor.Get()))
 	{
+		if (bAddedPassMask)
+		{
+			UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+			Capsule->SetMoveIgnoreMask(Capsule->GetMoveIgnoreMask() & ~EnemyCollision::DodgePassMask);
+			bAddedPassMask = false;
+		}
 		if (Character->DodgeAnimationInput.IsSet())
 		{
 			// 엔진의 종료 속도 적용은 다음 이동 틱이므로 이번 프레임의 AnimBP에도 잔여 속도를 노출하지 않는다.

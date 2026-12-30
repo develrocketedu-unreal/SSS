@@ -300,7 +300,8 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 		}
 		const FBossSpawnEvent& Event = Events[NextBoss];
 		--Attempts;
-		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(Event.BossClass, this, FEnemyStatScaling{});
+		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(
+			Event.BossClass, this, FEnemyStatScaling{}, Event.GetSpawnRank());
 		if (!IsActive() || !IsValid(EnemySpawner))
 		{
 			return;

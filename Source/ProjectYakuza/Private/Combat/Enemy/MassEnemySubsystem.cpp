@@ -141,6 +141,7 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	const FMassEntityHandle Entity = Manager->CreateEntity(Def.MovementProvider ? AnimatedArchetype : Archetype);
 	auto& Enemy = Manager->GetFragmentDataChecked<FEnemySimulationFragment>(Entity);
 	Enemy.Transform = FTransform(Location);
+	Enemy.EnemyRank = Def.EnemyRank;
 	Enemy.Health = Enemy.MaxHealth = FMath::Max(1.f, Health);
 	Enemy.AttackPower = Power;
 	Enemy.bCanAttack = Def.bCanAttack;
