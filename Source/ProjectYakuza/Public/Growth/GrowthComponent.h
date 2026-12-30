@@ -248,6 +248,9 @@ private:
 	// 빈 슬롯 무작위 선택 및 난수 독립성 검증
 	friend class FAugmentActiveSlotRandomTest;
 
+	// 액티브 스킬 지급, 중복 강화 및 실패 상태 보존 검증
+	friend class FAugmentActiveAbilityTest;
+
 	// 무기 개조 재계산 및 캐싱 테스트의 공통 환경 구성
 	friend struct FWeaponModTestContext;
 
@@ -403,6 +406,22 @@ private:
 	 * @return 효과 적용 또는 갱신 성공 여부
 	 */
 	bool ApplyPassive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
+
+	/**
+	 * 액티브 증강에 연결된 GameplayAbility를 지급하거나 강화한다.
+	 *
+	 * 신규 획득 시 빈 슬롯을 무작위로 결정하고
+	 * Ability 지급에 성공한 경우에만 슬롯과 난수 상태를 확정한다.
+	 *
+	 * 기존 액티브 재획득 시 슬롯 위치를 유지하고
+	 * 기존 AbilitySpec의 강화 단계만 갱신한다.
+	 *
+	 * @param AugmentId 증강 데이터테이블의 RowName
+	 * @param Row 적용할 액티브 증강 데이터
+	 * @param NewRank 적용할 강화 단계
+	 * @return 액티브 지급 또는 강화 성공 여부
+	 */
+	bool ApplyActive(FName AugmentId, const FAugmentRow& Row, int32 NewRank);
 
 	/**
 	 * 증강에 연결된 GameplayAbility를 지급하거나 강화한다.

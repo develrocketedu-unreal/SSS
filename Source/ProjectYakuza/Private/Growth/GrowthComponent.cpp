@@ -552,10 +552,33 @@ bool UGrowthComponent::CanOfferAugment(FName AugmentId,const FAugmentRow& Row) c
 		return false;
 	}
 
+	// 보유 단계는 최대 강화 및 액티브 신규 획득 검사에 공통으로 사용한다.
+	const int32 CurrentRank = GetAugmentRank(AugmentId);
+
 	// 최대 강화 단계에 도달한 증강은 다시 제공하지 않는다.
-	if (GetAugmentRank(AugmentId) >= Row.MaxRank)
+	if (CurrentRank >= Row.MaxRank)
 	{
 		return false;
+	}
+
+	// 액티브 스킬은 신규 획득과 기존 스킬 강화를 구분한다.
+	if (Row.Kind == EAugmentKind::Active)
+	{
+		const bool bOwned = CurrentRank > 0;
+		const bool bEquipped = FindActiveSlot(AugmentId) != INDEX_NONE;
+
+		// 보유 상태와 장착 상태가 일치하지 않는 후보는 제외한다.
+		if (bOwned != bEquipped)
+		{
+			return false;
+		}
+
+		// 신규 액티브는 빈 슬롯이 있을 때만 제공한다.
+		// 이미 장착된 액티브는 슬롯이 가득 차도 강화할 수 있다.
+		if (!bOwned && !HasEmptyActiveSlot())
+		{
+			return false;
+		}
 	}
 
 	return true;
@@ -1203,6 +1226,117 @@ bool UGrowthComponent::ApplyPassive(FName AugmentId,const FAugmentRow& Row,int32
 	return true;
 }
 
+bool UGrowthComponent::ApplyActive(FName AugmentId, const FAugmentRow& Row, int32 NewRank)
+{
+	// 액티브 증강의 기본 적용 조건을 확인한다.
+	if (AugmentId.IsNone() || Row.Kind != EAugmentKind::Active || NewRank < 1 || NewRank > Row.MaxRank)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid active augment: %s | Rank=%d"), *AugmentId.ToString(), NewRank);
+
+		return false;
+	}
+
+	// 액티브 증강은 GameplayAbility를 통해 실행한다.
+	// 잘못된 데이터가 런타임에 전달되는 경우도 차단한다.
+	if (!Row.AbilityClass || Row.EffectClass || Row.MagnitudeTag.IsValid() || !Row.WeaponMod.IsNull())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid active augment data: %s"), *AugmentId.ToString());
+
+		return false;
+	}
+
+	// 기존 플레이어가 소유한 AbilitySystemComponent를 재사용한다.
+	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+	if (!IsValid(ASC))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Active ability ASC not found: %s"), *AugmentId.ToString());
+
+		return false;
+	}
+
+	// 현재 보유 단계와 실제 장착 슬롯을 조회한다.
+	const int32 CurrentRank = GetAugmentRank(AugmentId);
+	const int32 ExistingSlot = FindActiveSlot(AugmentId);
+
+	const bool bOwned = CurrentRank > 0;
+	const bool bEquipped = ExistingSlot != INDEX_NONE;
+
+	// 보유 정보와 슬롯 상태가 불일치하면 적용을 중단한다.
+	// 잘못된 상태에서 중복 지급하거나 다른 슬롯을 덮어쓰는 것을 방지한다.
+	if (bOwned != bEquipped)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Active slot mismatch: %s | Rank=%d | Slot=%d"),
+			*AugmentId.ToString(), CurrentRank, ExistingSlot);
+
+		return false;
+	}
+
+	// 일반 증강 획득은 한 번에 한 단계씩만 증가한다.
+	if (CurrentRank < 0 || CurrentRank >= Row.MaxRank || NewRank != CurrentRank + 1)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Invalid active rank: %s | Current=%d | New=%d"),
+			*AugmentId.ToString(), CurrentRank, NewRank);
+
+		return false;
+	}
+
+	// 이미 장착된 액티브는 기존 슬롯을 유지한다.
+	// 신규 슬롯을 추첨하지 않으므로 난수 상태도 변경되지 않는다.
+	if (bOwned)
+	{
+		// 기존 AbilitySpec 강화 및 오래된 핸들 복구 로직을 재사용한다.
+		if (!GrantOrUpgradeAbility(AugmentId, Row, NewRank, ASC))
+		{
+			return false;
+		}
+
+		UE_LOG(LogTemp, Log, TEXT("[Growth] Active upgraded: %s | Slot=%d | Rank=%d"),
+			*AugmentId.ToString(), ExistingSlot, NewRank);
+
+		return true;
+	}
+
+	// 신규 액티브는 보유 단계와 지급 핸들이 모두 없어야 한다.
+	// 슬롯에 없는 기존 Ability를 신규 획득으로 잘못 처리하지 않는다.
+	if (GrantedAbilities.Contains(AugmentId))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] Unexpected active ability handle: %s"), *AugmentId.ToString());
+
+		return false;
+	}
+
+	// 원본 난수 상태를 유지한 채 슬롯 배정 후보를 결정한다.
+	// Ability 지급에 실패하면 임시 난수 상태는 폐기된다.
+	FRandomStream NextSlotRandom = SlotRandom;
+
+	const int32 NewSlot = PickEmptyActiveSlot(NextSlotRandom);
+
+	// 슬롯이 모두 사용 중이거나 잘못된 인덱스가 반환되면 지급하지 않는다.
+	if (!ActiveSlots.IsValidIndex(NewSlot))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Growth] No empty active slot: %s"), *AugmentId.ToString());
+
+		return false;
+	}
+
+	// 실제 Ability 지급이 성공하기 전에는
+	// 슬롯과 원본 난수 상태를 변경하지 않는다.
+	if (!GrantOrUpgradeAbility(AugmentId, Row, NewRank, ASC))
+	{
+		return false;
+	}
+
+	// Ability 지급 성공 이후에만 슬롯 및 난수 상태를 확정한다.
+	ActiveSlots[NewSlot] = AugmentId;
+	SlotRandom = NextSlotRandom;
+
+	UE_LOG(LogTemp, Log, TEXT("[Growth] Active equipped: %s | Slot=%d | Rank=%d"),
+		*AugmentId.ToString(), NewSlot, NewRank);
+
+	return true;
+}
+
 bool UGrowthComponent::GrantOrUpgradeAbility(FName AugmentId, const FAugmentRow& Row, int32 NewRank, UAbilitySystemComponent* ASC)
 {
     // GameplayAbility 지급 및 강화는 권한을 가진 ASC에서 처리한다.
@@ -1538,8 +1672,8 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 		break;
 
 	case EAugmentKind::Active:
-		// 액티브 스킬 획득 및 강화는 후속 작업에서 구현
-		UE_LOG(LogTemp, Warning,TEXT("[Growth] Active augment is not implemented: %s"),*AugmentId.ToString());
+		// 액티브 스킬 신규 지급 또는 기존 슬롯의 강화 처리
+		bApplied = ApplyActive(AugmentId, *Row, NewRank);
 		break;
 
 	default:
