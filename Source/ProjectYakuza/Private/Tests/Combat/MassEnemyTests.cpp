@@ -20,19 +20,15 @@ bool FEnemyAttackPlaybackTest::RunTest(const FString& Parameters)
 	FEnemyAttackPlayback Clip;
 	float Position = 0.f;
 	float Weight = 0.f;
-	Clip.Start();
-	TestFalse(TEXT("Optional clip"), Clip.Sample(0.1f, Position, Weight));
+	TestFalse(TEXT("Optional clip"), Clip.Sample(0.f, 0.5f, Position, Weight));
 	Clip.SequenceIndex = 2;
 	Clip.Length = 1.f;
-	Clip.Duration = 0.5f;
 	Clip.BlendTime = 0.125f;
-	Clip.Start();
-	TestTrue(TEXT("Fade in"), Clip.Sample(0.25f, Position, Weight) && Weight == 0.f);
-	TestTrue(TEXT("Compressed middle"), Clip.Sample(0.1875f, Position, Weight) && Position == 0.5f && Weight == 1.f);
-	TestTrue(TEXT("Fade out"), Clip.Sample(0.125f, Position, Weight) && FMath::IsNearlyEqual(Weight, 0.5f));
-	TestFalse(TEXT("Return to movement"), Clip.Sample(1.f, Position, Weight));
-	Clip.Start();
-	TestTrue(TEXT("Restart"), Clip.Sample(1.f, Position, Weight) && Position == 0.f);
+	TestTrue(TEXT("Fade in"), Clip.Sample(0.f, 0.5f, Position, Weight) && Weight == 0.f);
+	TestTrue(TEXT("Compressed middle"), Clip.Sample(0.25f, 0.5f, Position, Weight) && Position == 0.5f && Weight == 1.f);
+	TestTrue(TEXT("Fade out"), Clip.Sample(0.4375f, 0.5f, Position, Weight) && FMath::IsNearlyEqual(Weight, 0.5f));
+	TestFalse(TEXT("Return to movement"), Clip.Sample(0.5f, 0.5f, Position, Weight));
+	TestTrue(TEXT("Restart"), Clip.Sample(0.f, 0.5f, Position, Weight) && Position == 0.f);
 	return true;
 }
 
@@ -44,10 +40,19 @@ bool FEnemyAttackTest::RunTest(const FString& Parameters)
 	TStrongObjectPtr<UStageWaveData> Data(NewObject<UStageWaveData>());
 	auto& Entry = Data->Waves.AddDefaulted_GetRef().EnemyEntries.AddDefaulted_GetRef();
 	Entry.bUseMass = true;
-	auto& Def = Entry.MassEnemy;
+	Entry.MassEnemyData = NewObject<UMassEnemyData>(Data.Get());
+	auto& Def = Entry.MassEnemyData->Definition;
 	Def.Mesh = NewObject<USkeletalMesh>();
 	TestTrue(TEXT("Opt in"), !Def.bCanAttack && Data->GetValidationError().IsEmpty());
 	Def.bCanAttack = true;
+	Def.AttackHitTimeRatio = -0.1f;
+	TestFalse(TEXT("Negative hit time"), Def.IsConfigured());
+	Def.AttackHitTimeRatio = 1.01f;
+	TestFalse(TEXT("Late hit time"), Def.IsConfigured());
+	Def.AttackHitTimeRatio = 0.75f;
+	Def.AttackHalfAngle = 181.f;
+	TestFalse(TEXT("Invalid half angle"), Def.IsConfigured());
+	Def.AttackHalfAngle = 60.f;
 	for (float Invalid : { -1.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() })
 	{
 		Def.AttackRange = Invalid;
@@ -92,7 +97,7 @@ bool FEnemyAttackTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Too far"), Attempt(134.01, 1));
 	TestFalse(TEXT("Vertical separation"), Attempt(114, 1, 200));
 	TestEqual(TEXT("No traces"), Requests, 0);
-	TestFalse(TEXT("Blocked or removed before queue"), Attempt(114, 1, 0, false));
+	TestFalse(TEXT("Blocked before start"), Attempt(114, 1, 0, false));
 	TestTrue(TEXT("Immediate at stop"), Attempt(114, 0.01f));
 	TestFalse(TEXT("Outside"), Attempt(200, 0.5f));
 	TestFalse(TEXT("Reentry keeps cooldown"), Attempt(114, 0.25f));
@@ -100,6 +105,56 @@ bool FEnemyAttackTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Long frame"), Attempt(114, 10));
 	TestEqual(TEXT("One rejection and three attacks"), Requests, 4);
 	TestEqual(TEXT("No backlog"), E.RemainingAttackCooldown, 1.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEnemyStrikeTest, "ProjectYakuza.Wave.MeleeTiming",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FEnemyStrikeTest::RunTest(const FString& Parameters)
+{
+	FEnemySimulationFragment E;
+	E.bCanAttack = true;
+	E.AttackPower = 10.f;
+	E.Health = 100.f;
+	E.Radius = 42.f;
+	E.HalfHeight = 96.f;
+	E.AttackRange = 50.f;
+	E.AttackDuration = 0.5f;
+	E.HitTime = 0.25f;
+	E.AttackFacingCos = 0.5f;
+	E.Transform = FTransform::Identity;
+	E.Velocity = FVector(180,0,0);
+	const FVector Front(0,114,0);
+	auto Step = [&](float Dt, FVector Target, bool bClear = true, bool bHasTarget = true)
+	{
+		return EnemyAttack::TryAttack(E, Dt, Target, 42, 96, [=](){ return bClear; }, bHasTarget);
+	};
+	TestFalse(TEXT("No damage on start"), Step(0.01f, Front));
+	TestTrue(TEXT("Locked"), E.IsAttacking() && E.Velocity.IsZero());
+	const FTransform Start = E.Transform;
+	TestFalse(TEXT("Still winding up"), Step(0.125f, -Front));
+	TestTrue(TEXT("Hit at boundary"), Step(0.125f, Front));
+	TestFalse(TEXT("No double hit"), Step(0.125f, -Front));
+	TestTrue(TEXT("Locked through recovery"), E.IsAttacking() && E.Transform.Equals(Start));
+	TestFalse(TEXT("After recovery"), Step(0.125f, Front));
+	TestFalse(TEXT("Unlocked"), E.IsAttacking());
+	TestFalse(TEXT("Wait for attack interval"), Step(0.25f, Front));
+	TestFalse(TEXT("Second windup"), Step(0.25f, Front));
+	TestFalse(TEXT("Dodge behind"), Step(0.25f, -Front));
+	TestFalse(TEXT("Miss consumed"), Step(0.1f, Front));
+	for (int32 Case = 0; Case < 4; ++Case)
+	{
+		E.Action = EEnemyActionState::Chase;
+		E.RemainingAttackCooldown = 0.f;
+		Step(0.01f, Front);
+		const bool bHit = Step(2.f, Case == 0 ? Front * 2 : Front, Case != 1, Case != 2);
+		TestEqual(TEXT("Range, wall, combat loss, hitch"), bHit, Case == 3);
+		TestFalse(TEXT("Hitch releases lock"), E.IsAttacking());
+	}
+	E.HitTime = 0.f;
+	TestTrue(TEXT("Zero ratio strikes on start"), Step(0.01f, Front));
+	TestFalse(TEXT("Zero ratio only once"), Step(0.25f, Front));
 	return true;
 }
 
@@ -185,15 +240,24 @@ bool FMassEnemyTest::RunTest(const FString& Parameters)
 	auto& Entry = Data->Waves.AddDefaulted_GetRef().EnemyEntries.AddDefaulted_GetRef();
 	Entry.bUseMass = true;
 	TestFalse(TEXT("Missing presentation"), Data->GetValidationError().IsEmpty());
-	Entry.MassEnemy.Mesh = NewObject<USkeletalMesh>();
+	Entry.MassEnemyData = NewObject<UMassEnemyData>(Data.Get());
+	auto& Def = Entry.MassEnemyData->Definition;
+	Def.Mesh = NewObject<USkeletalMesh>();
 	TestTrue(TEXT("No Actor needed"), Data->GetValidationError().IsEmpty());
-	Entry.MassEnemy.MovementProvider = NewObject<UAnimSequenceTransformProviderData>();
+	FEnemySpawnEntry Other = Entry;
+	Other.MassEnemyData = NewObject<UMassEnemyData>(Data.Get());
+	Other.MassEnemyData->Definition = Def;
+	Other.MassEnemyData->Definition.AttackHitTimeRatio = 0.8f;
+	FMassEnemyDefinition Resolved;
+	TestTrue(TEXT("Distinct archetype"), Other.ResolveMassEnemy(Resolved) && Resolved.AttackHitTimeRatio == 0.8f);
+	TestTrue(TEXT("Original unchanged"), Entry.ResolveMassEnemy(Resolved) && Resolved.AttackHitTimeRatio == 0.5f);
+	Def.MovementProvider = NewObject<UAnimSequenceTransformProviderData>();
 	TestFalse(TEXT("Reject incomplete instance provider"), Data->GetValidationError().IsEmpty());
-	Entry.MassEnemy.MovementProvider = nullptr;
-	Entry.MassEnemy.XP = 50;
+	Def.MovementProvider = nullptr;
+	Def.XP = 50;
 	TestFalse(TEXT("Reward without orb"), Data->GetValidationError().IsEmpty());
-	Entry.MassEnemy.XP = 0;
-	Entry.MassEnemy.Radius = Entry.MassEnemy.HalfHeight + 1;
+	Def.XP = 0;
+	Def.Radius = Def.HalfHeight + 1;
 	TestFalse(TEXT("Invalid capsule"), Data->GetValidationError().IsEmpty());
 	return true;
 }

@@ -5,7 +5,7 @@
 #include "MassExecutionContext.h"
 
 #include "Animation/AnimSequenceTransformProviderData.h"
-#include "Combat/Wave/StageWaveData.h"
+#include "Combat/Enemy/MassEnemyData.h"
 #include "Components/InstancedSkinnedMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
@@ -125,11 +125,12 @@ void UEnemyAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 			}
 			Movement[0].Data.BlendPosition.X = static_cast<float>(Enemy.Velocity.Size2D());
 			// 이동 레이어는 계속 진행하고 공격 중에만 수동 레이어를 덮어쓴다.
-			FTransform Display = Enemy.Transform;
+			const FTransform& Display = Enemy.Transform;
 			FMassRepresentationAnimationManualLayersFragment Manual;
 			float Position = 0.f;
 			float Weight = 0.f;
-			const bool bAttacking = Item->Playback.Sample(Context.GetDeltaTimeSeconds(), Position, Weight);
+			const bool bAttacking = Enemy.IsAttacking()
+				&& Item->Playback.Sample(Enemy.AttackElapsed, Enemy.AttackDuration, Position, Weight);
 			if (bAttacking)
 			{
 				auto& Layer = Manual.ManualLayers.AddDefaulted_GetRef();
@@ -137,7 +138,6 @@ void UEnemyAnimationProcessor::Execute(FMassEntityManager& EntityManager, FMassE
 				Layer.Data.SequenceIndex = Item->Playback.SequenceIndex;
 				Layer.Data.Position = Position;
 				Layer.Data.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
-				Display.SetRotation(FRotator(0., Item->Playback.FacingYaw, 0.).Quaternion());
 			}
 			if (bFirstFrame || bAttacking)
 			{

@@ -202,6 +202,11 @@ void UEnemyChaseProcessor::Execute(FMassEntityManager& EntityManager, FMassExecu
 		{
 			auto& E = Enemies[I];
 			E.Velocity = FVector::ZeroVector;
+			// 준비와 회복 중에는 경로 탐색, 이웃 회피, 위치와 방향 갱신을 모두 보류한다.
+			if (E.IsAttacking())
+			{
+				continue;
+			}
 			const ANavigationData* Nav = E.Nav.Get();
 			if (!Nav || E.Health <= 0)
 			{

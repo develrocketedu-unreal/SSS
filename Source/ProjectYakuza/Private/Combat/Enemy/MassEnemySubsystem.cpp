@@ -146,6 +146,10 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	Enemy.bCanAttack = Def.bCanAttack;
 	Enemy.AttackRange = Def.AttackRange;
 	Enemy.AttackInterval = Def.AttackInterval;
+	const float Length = Def.AttackAnimation ? Def.AttackAnimation->GetPlayLength() : Def.UnanimatedAttackDuration;
+	Enemy.AttackDuration = FMath::Min(Length, Def.AttackInterval);
+	Enemy.HitTime = Enemy.AttackDuration * Def.AttackHitTimeRatio;
+	Enemy.AttackFacingCos = FMath::Cos(FMath::DegreesToRadians(Def.AttackHalfAngle));
 	Enemy.RemainingAttackCooldown = 0.f;
 	Enemy.Radius = Def.Radius;
 	Enemy.HalfHeight = Def.HalfHeight;
@@ -159,8 +163,7 @@ FEnemyTarget UMassEnemySubsystem::Spawn(AEnemySpawner& Owner, const FMassEnemyDe
 	if (Def.AttackAnimation)
 	{
 		Item.Playback.SequenceIndex = Def.FindAttackSequence();
-		Item.Playback.Length = Def.AttackAnimation->GetPlayLength();
-		Item.Playback.Duration = FMath::Min(Item.Playback.Length, Def.AttackInterval);
+		Item.Playback.Length = Length;
 		Item.Playback.BlendTime = Def.AttackBlendTime;
 	}
 	Grid.FindOrAdd(Cell).Add(Entity);
@@ -432,13 +435,8 @@ void UMassEnemySubsystem::FlushPlayerDamageRequests()
 		{
 			break;
 		}
-		FPresentation* Item = Active.Find(Request.Attacker);
-		const auto* Enemy = Find(Request.Attacker);
-		if (Item && Enemy)
+		if (Active.Contains(Request.Attacker) && Find(Request.Attacker))
 		{
-			// GAS 콜백에서 적이 제거될 수 있으므로 표시 요청도 적용 전에 확정한다.
-			Item->Playback.FacingYaw = (Player->GetActorLocation() - Enemy->Transform.GetLocation()).Rotation().Yaw;
-			Item->Playback.Start();
 			Player->ReceiveEnemyDamage(Request.Damage);
 		}
 	}
@@ -460,7 +458,8 @@ void UMassEnemySubsystem::Tick(float DeltaTime)
 		UE::Mass::FProcessingContext Context(*Manager, DeltaTime);
 		UE::Mass::Executor::Run(*Chase, Context);
 	}
-	if (!Active.IsEmpty() && IsValid(Attack) && GetAttackTarget())
+	// 전투 종료 후에도 이미 시작한 모션은 타격 없이 끝내고 이동 잠금을 해제한다.
+	if (!Active.IsEmpty() && IsValid(Attack))
 	{
 		PendingAttackRequests.Reset();
 		{
@@ -485,7 +484,7 @@ void UMassEnemySubsystem::Tick(float DeltaTime)
 		{
 			Deleted.Add(Pair.Key);
 		}
-		else if (Pair.Value.Mesh.IsValid() && !Enemy->Velocity.IsZero())
+		else if (Pair.Value.Mesh.IsValid() && (!Enemy->Velocity.IsZero() || Enemy->IsAttacking()))
 		{
 			Pair.Value.Mesh->SetWorldTransform(Pair.Value.Offset * Enemy->Transform);
 		}
