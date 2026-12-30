@@ -1,79 +1,20 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/Enemy/MassEnemyData.h"
 #include "Combat/Wave/EnemyStatScaling.h"
 #include "Engine/DataAsset.h"
 #include "StageWaveData.generated.h"
 
 class AEnemyCharacter;
-class AXPOrb;
-class USkeletalMesh;
-class UAnimInstance;
-class UAnimSequenceTransformProviderData;
 
-// Actor 클래스 없이도 생성할 수 있는 일반 적의 기본값이다.
-USTRUCT(BlueprintType)
-struct PROJECTYAKUZA_API FMassEnemyDefinition
-{
-	GENERATED_BODY()
-
-	UPROPERTY(EditAnywhere, Category="Stats")
-	float MaxHealth = 100.f;
-
-	UPROPERTY(EditAnywhere, Category="Stats")
-	float AttackPower = 10.f;
-
-	UPROPERTY(EditAnywhere, Category="Movement")
-	float Speed = 180.f;
-
-	UPROPERTY(EditAnywhere, Category="Movement")
-	float AcceptanceRadius = 30.f;
-
-	UPROPERTY(EditAnywhere, Category="Movement")
-	float Radius = 42.f;
-
-	UPROPERTY(EditAnywhere, Category="Movement")
-	float HalfHeight = 96.f;
-
-	UPROPERTY(EditAnywhere, Category="Movement")
-	float WalkableFloorZ = 0.71f;
-
-	UPROPERTY(EditAnywhere, Category="Reward")
-	TSubclassOf<AXPOrb> OrbClass;
-
-	UPROPERTY(EditAnywhere, Category="Reward")
-	int32 XP = 0;
-
-	UPROPERTY(EditAnywhere, Category="Display")
-	TObjectPtr<USkeletalMesh> Mesh;
-
-	UPROPERTY(EditAnywhere, Category="Display")
-	TSubclassOf<UAnimInstance> AnimClass;
-
-	// 지정하면 개별 AnimBP 대신 레이어 0의 기본 시퀀스와 레이어 1의 이동 Blend Space를 사용한다.
-	UPROPERTY(EditAnywhere, Category="Display")
-	TObjectPtr<UAnimSequenceTransformProviderData> MovementProvider;
-
-	/** 인스턴스 애니메이션의 최소 화면 크기. 음수 기본값은 기존 설정을 유지한다. */
-	UPROPERTY(EditAnywhere, Category="Display", meta=(ClampMin="-1", ClampMax="1"))
-	float AnimationMinScreenSize = -1.f;
-
-	UPROPERTY(EditAnywhere, Category="Display")
-	bool bCastInstanceShadows = true;
-
-	// 캡슐 중심 기준의 로컬 표시 보정값이다. 충돌 및 조준 위치에는 적용하지 않는다.
-	UPROPERTY(EditAnywhere, Category="Display")
-	FTransform MeshOffset;
-
-	bool IsConfigured() const;
-};
 
 USTRUCT(BlueprintType)
 struct PROJECTYAKUZA_API FEnemySpawnEntry
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(EditCondition="!bUseMass", EditConditionHides))
 	TSubclassOf<AEnemyCharacter> EnemyClass;
 
 	// 같은 웨이브 안에서의 상대 가중치다. 0이면 선택하지 않는다.
@@ -84,8 +25,14 @@ struct PROJECTYAKUZA_API FEnemySpawnEntry
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn")
 	bool bUseMass = false;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(EditCondition="bUseMass"))
-	FMassEnemyDefinition MassEnemy;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Spawn", meta=(EditCondition="bUseMass", EditConditionHides))
+	TObjectPtr<UMassEnemyData> MassEnemyData;
+
+	// -1이면 적 데이터의 기본 보상을 사용한다. 0이면 이 항목의 오브 지급을 끈다.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, AdvancedDisplay, Category="Spawn", meta=(ClampMin="-1", EditCondition="bUseMass", EditConditionHides))
+	int32 XPOverride = INDEX_NONE;
+
+	bool ResolveMassEnemy(FMassEnemyDefinition& Out) const;
 };
 
 USTRUCT(BlueprintType)

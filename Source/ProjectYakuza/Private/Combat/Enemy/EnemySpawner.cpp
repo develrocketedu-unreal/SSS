@@ -152,15 +152,16 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
     auto* Mass = World->GetSubsystem<UMassEnemySubsystem>();
     float CapsuleHalfHeight, CapsuleRadius, FloorZ;
     FNavAgentProperties AgentProps;
+    FMassEnemyDefinition Definition;
     if (Entry.bUseMass)
     {
-        if (!Mass || !Entry.MassEnemy.IsConfigured())
+        if (!Mass || !Entry.ResolveMassEnemy(Definition))
         {
             return {};
         }
-        CapsuleHalfHeight = Entry.MassEnemy.HalfHeight;
-        CapsuleRadius = Entry.MassEnemy.Radius;
-        FloorZ = Entry.MassEnemy.WalkableFloorZ;
+        CapsuleHalfHeight = Definition.HalfHeight;
+        CapsuleRadius = Definition.Radius;
+        FloorZ = Definition.WalkableFloorZ;
     }
     else
     {
@@ -323,7 +324,7 @@ FEnemyTarget AEnemySpawner::TrySpawnEnemy(const FEnemySpawnEntry& Entry, ACombat
             {
                 continue;
             }
-            return Mass->Spawn(*this, Entry.MassEnemy, Scaling, SpawnLocation, *NavData);
+            return Mass->Spawn(*this, Definition, Scaling, SpawnLocation, *NavData);
         }
 
         AEnemyCharacter* Enemy =
