@@ -67,6 +67,12 @@ bool AEnemyCharacter::CanApplySpawnScaling(const FEnemyStatScaling& Scaling) con
 
 void AEnemyCharacter::BeginPlay()
 {
+	if (EnemyCollision::CanDodgeThrough(EnemyRank))
+	{
+		UCapsuleComponent* Capsule = GetCapsuleComponent();
+		Capsule->SetMaskFilterOnBodyInstance(Capsule->BodyInstance.GetMaskFilter() | EnemyCollision::DodgePassMask);
+	}
+
 	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
 
 	if (IsValid(ASC))
