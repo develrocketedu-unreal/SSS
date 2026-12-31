@@ -57,6 +57,14 @@ public:
 		return TryEvaluateAimValues(Handle, ActorInfo, OutValues);
 	}
 
+	/**
+	 * 조준 Task의 생명주기를 검증할 때만
+	 * Ability를 즉시 종료하지 않고 유지한다.
+	 *
+	 * 기존 발동 테스트의 동작은 그대로 유지한다.
+	 */
+	bool bKeepActiveForTaskTest = false;
+
 	// 실제 ActivateAbility 호출 횟수
 	int32 ActivationCount = 0;
 
@@ -79,7 +87,11 @@ protected:
 		// 선택한 슬롯의 Ability가 실행되었는지 검증하기 위한 핸들이다.
 		LastActivatedHandle = Handle;
 
-		// 다음 발동 테스트가 가능하도록 즉시 정상 종료한다.
-		EndAbility(Handle, ActorInfo, ActivationInfo, false, false);
+		// 일반 발동 테스트에서는 기존처럼 즉시 종료한다.
+		// 조준 Task 테스트에서는 외부에서 종료할 때까지 유지한다.
+		if (!bKeepActiveForTaskTest)
+		{
+			EndAbility(Handle, ActorInfo, ActivationInfo, false, false);
+		}
 	}
 };
