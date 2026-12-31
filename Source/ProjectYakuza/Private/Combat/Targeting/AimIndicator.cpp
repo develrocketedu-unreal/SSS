@@ -9,6 +9,7 @@
 #include "Components/SceneComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "UObject/ConstructorHelpers.h"
 
 namespace AimMaterial
 {
@@ -73,6 +74,11 @@ AAimIndicator::AAimIndicator()
 	// 커서 지정형 스킬의 최대 시전 사거리.
 	RangeDecal = CreateDefaultSubobject<UDecalComponent>(TEXT("RangeDecal"));
 
+	// 두 데칼의 기본 재질을 CDO에 연결해 쿠킹 시 참조를 유지한다.
+	// 개별 MID는 최초 유효한 조준 요청에서만 생성한다.
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> DefaultAimMaterial(
+		TEXT("/Game/Game/Gameplay/Combat/Art/M_AimIndicator.M_AimIndicator"));
+
 	// 두 Decal에 동일한 기본 설정을 적용한다.
 	UDecalComponent* const Decals[] =
 	{
@@ -83,6 +89,11 @@ AAimIndicator::AAimIndicator()
 	for (UDecalComponent* Decal : Decals)
 	{
 		Decal->SetupAttachment(SceneRoot);
+
+		if (DefaultAimMaterial.Succeeded())
+		{
+			Decal->SetDecalMaterial(DefaultAimMaterial.Object);
+		}
 
 		Decal->SetMobility(EComponentMobility::Movable);
 
