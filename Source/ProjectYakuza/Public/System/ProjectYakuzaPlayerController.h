@@ -26,6 +26,12 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	void Dodge();
+	uint32 DodgeBindingHandle = 0;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Input")
+	TObjectPtr<UInputAction> DodgeAction;
+
 	// move input functions
 	void OnMoveStarted();
 	void Move(const FInputActionValue& Value);

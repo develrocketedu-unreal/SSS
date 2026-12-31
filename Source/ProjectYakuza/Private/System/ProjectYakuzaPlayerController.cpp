@@ -4,6 +4,9 @@
 #include "System/ProjectYakuzaPlayerController.h"
 
 #include "AITypes.h"
+#include "AbilitySystemComponent.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
+#include "Character/ProjectYakuzaCharacter.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/HitResult.h"
 #include "Engine/LocalPlayer.h"
@@ -52,6 +55,12 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 	MovementBindingHandle = EnhancedInput->BindAction(
 		MoveAction, ETriggerEvent::Triggered, this, &AProjectYakuzaPlayerController::Move).GetHandle();
 
+	if (DodgeAction && DodgeAction->ValueType == EInputActionValueType::Boolean)
+	{
+		DodgeBindingHandle = EnhancedInput->BindAction(
+			DodgeAction, ETriggerEvent::Started, this, &AProjectYakuzaPlayerController::Dodge).GetHandle();
+	}
+
 	if (!InputSubsystem->HasMappingContext(DefaultMappingContext))
 	{
 		InputSubsystem->AddMappingContext(DefaultMappingContext, 0);
@@ -72,10 +81,28 @@ void AProjectYakuzaPlayerController::OnMoveStarted()
 	bSmoothPathTurn = false;
 }
 
+void AProjectYakuzaPlayerController::Dodge()
+{
+	AProjectYakuzaCharacter* PlayerAvatar = Cast<AProjectYakuzaCharacter>(GetPawn());
+	if (PlayerAvatar && !IsMoveInputIgnored())
+	{
+		PlayerAvatar->GetAbilitySystemComponent()->TryActivateAbilitiesByTag(
+			FGameplayTagContainer(ProjectGameplayTags::Ability_Dodge), false);
+	}
+}
+
 void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)
 {
 	if (!Value.Get<bool>() || !GetPawn() || IsMoveInputIgnored())
 	{
+		return;
+	}
+
+	// 홀드를 유지한 경우에만 회피 후 다음 Triggered에서 새 경로를 요청한다.
+	const AProjectYakuzaCharacter* PlayerAvatar = Cast<AProjectYakuzaCharacter>(GetPawn());
+	if (PlayerAvatar && PlayerAvatar->GetAbilitySystemComponent()->HasMatchingGameplayTag(ProjectGameplayTags::State_Dodging))
+	{
+		OnMoveStarted();
 		return;
 	}
 
@@ -202,6 +229,11 @@ void AProjectYakuzaPlayerController::RemoveMovementInput()
 	{
 		EnhancedInput->RemoveBindingByHandle(MovementStartBindingHandle);
 		EnhancedInput->RemoveBindingByHandle(MovementBindingHandle);
+		if (DodgeBindingHandle)
+		{
+			EnhancedInput->RemoveBindingByHandle(DodgeBindingHandle);
+			DodgeBindingHandle = 0;
+		}
 	}
 
 	if (UEnhancedInputLocalPlayerSubsystem* InputSubsystem = MovementInputSubsystem.Get())

@@ -22,6 +22,7 @@ public class ProjectYakuza : ModuleRules
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"GameplayAbilities",
+			"GameplayTasks",
 			"GameplayTags",
 			"Niagara",
 			"UMG",

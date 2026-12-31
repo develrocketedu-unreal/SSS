@@ -4,6 +4,7 @@
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Character/EnemyCharacter.h"
+#include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Combat/Wave/StageWaveData.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
@@ -55,6 +56,17 @@ bool ACombatManager::IsActive() const
 	return State == ECombatRunState::Waiting || State == ECombatRunState::Running || State == ECombatRunState::BossBattle;
 }
 
+ABaseCharacter* ACombatManager::GetEnemyAttackTarget() const
+{
+	if ((State != ECombatRunState::Running && State != ECombatRunState::BossBattle)
+		|| IsActorBeingDestroyed() || !IsValid(StageData) || !IsValid(EnemySpawner)
+		|| EnemySpawner->IsActorBeingDestroyed() || !EnemySpawner->IsControlledBy(this))
+	{
+		return nullptr;
+	}
+	return Player.Get();
+}
+
 void ACombatManager::SetState(ECombatRunState NewState)
 {
 	if (NewState == State)
@@ -62,6 +74,10 @@ void ACombatManager::SetState(ECombatRunState NewState)
 		return;
 	}
 	State = NewState;
+	if (UMassEnemySubsystem* Mass = GetWorld()->GetSubsystem<UMassEnemySubsystem>())
+	{
+		Mass->UpdateAttackOwner(*this);
+	}
 	SetActorTickEnabled(IsActive());
 	if (!IsActive())
 	{
@@ -284,7 +300,8 @@ void ACombatManager::UpdateSpawns(double UpdateDelta)
 		}
 		const FBossSpawnEvent& Event = Events[NextBoss];
 		--Attempts;
-		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(Event.BossClass, this, FEnemyStatScaling{});
+		AEnemyCharacter* Boss = EnemySpawner->TrySpawnEnemyOfClass(
+			Event.BossClass, this, FEnemyStatScaling{}, Event.GetSpawnRank());
 		if (!IsActive() || !IsValid(EnemySpawner))
 		{
 			return;

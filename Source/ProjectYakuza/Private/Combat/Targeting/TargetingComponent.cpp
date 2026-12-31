@@ -1,6 +1,7 @@
 ﻿#include "Combat/Targeting/TargetingComponent.h"
 
 #include "Character/BaseCharacter.h"
+#include "Combat/Enemy/EnemySimulationFragment.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Character/EnemyCharacter.h"
 #include "AbilitySystemComponent.h"

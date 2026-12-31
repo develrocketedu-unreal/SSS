@@ -14,6 +14,9 @@
 #include "Materials/Material.h"
 #include "Engine/World.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "GameplayEffect.h"
+#include "ProjectYakuza.h"
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Combat/Targeting/TargetingComponent.h"
 
@@ -71,8 +74,88 @@ void AProjectYakuzaCharacter::BeginPlay()
 void AProjectYakuzaCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	
+	const UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
 
+	if (IsValid(ASC) 
+		&& ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dodging) 
+		&& (GetBaseAttributeSet()->GetHealth() <= 0.f
+		|| ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead)
+		|| ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Stunned)))
+	{
+		CancelDodge();
+	}
+	
 	UpdateCombatRotation();
+}
+
+void AProjectYakuzaCharacter::CancelDodge()
+{
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	
+	if (!IsValid(ASC) || !ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dodging))
+	{
+		return;
+	}
+	
+	const FGameplayTagContainer DodgeTags(ProjectGameplayTags::Ability_Dodge);
+
+	ASC->CancelAbilities(&DodgeTags);
+}
+
+bool AProjectYakuzaCharacter::CanReceiveEnemyDamage() const
+{
+	const UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	const FGameplayAttribute Health = UBaseAttributeSet::GetHealthAttribute();
+	if (!HasAuthority() || !HasActorBegunPlay() || IsActorBeingDestroyed()
+		|| !IsValid(ASC) || !ASC->HasBeenInitialized() || ASC->GetAvatarActor() != this
+		|| !ASC->HasAttributeSetForAttribute(Health) || ASC->HasMatchingGameplayTag(ProjectGameplayTags::State_Dead))
+	{
+		return false;
+	}
+
+	const float CurrentHealth = ASC->GetNumericAttribute(Health);
+	if (!FMath::IsFinite(CurrentHealth) || CurrentHealth <= 0.f)
+	{
+		return false;
+	}
+
+	// Mass 적에게 ASC가 없으므로 공격자 속성 캡처 없이 수치만 받는 효과를 사용한다.
+	const UGameplayEffect* Effect = EnemyDamageEffectClass.GetDefaultObject();
+	if (IsValid(Effect) && !Effect->GetClass()->HasAnyClassFlags(CLASS_Abstract)
+		&& Effect->DurationPolicy == EGameplayEffectDurationType::Instant
+		&& Effect->Executions.IsEmpty() && Effect->Modifiers.Num() == 1)
+	{
+		const FGameplayModifierInfo& Mod = Effect->Modifiers[0];
+		if (Mod.Attribute == Health && Mod.ModifierOp == EGameplayModOp::AddBase
+			&& Mod.ModifierMagnitude.GetMagnitudeCalculationType() == EGameplayEffectMagnitudeCalculation::SetByCaller
+			&& Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == ProjectGameplayTags::Data_Damage)
+		{
+			return true;
+		}
+	}
+	if (!bWarnedInvalidDamageEffect)
+	{
+		bWarnedInvalidDamageEffect = true;
+		UE_LOG(LogProjectYakuza, Warning, TEXT("%s: EnemyDamageEffectClass %s must add Data.Damage to Health (Instant)"),
+			*GetName(), *GetNameSafe(Effect));
+	}
+	return false;
+}
+
+void AProjectYakuzaCharacter::ReceiveEnemyDamage(float Damage)
+{
+	if (!FMath::IsFinite(Damage) || Damage <= 0.f || !CanReceiveEnemyDamage())
+	{
+		return;
+	}
+	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
+	FGameplayEffectSpecHandle Spec = ASC->MakeOutgoingSpec(EnemyDamageEffectClass, 1.f, ASC->MakeEffectContext());
+	if (Spec.IsValid())
+	{
+		Spec.Data->SetSetByCallerMagnitude(ProjectGameplayTags::Data_Damage, -Damage);
+		ASC->ApplyGameplayEffectSpecToSelf(*Spec.Data.Get());
+	}
 }
 
 bool AProjectYakuzaCharacter::StartAutoAttack()
@@ -114,6 +197,7 @@ void AProjectYakuzaCharacter::NotifyControllerChanged()
 	
 	if (!GetController() || !IsLocallyControlled())
 	{
+		CancelDodge();
 		StopAutoAttack();
 
 		return;
@@ -126,6 +210,7 @@ void AProjectYakuzaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	TargetingComponent->OnTargetAcquired().RemoveAll(this);
 	bAutoAttackReady = false;
+	CancelDodge();
 
 	StopAutoAttack();
 	
@@ -146,11 +231,15 @@ bool AProjectYakuzaCharacter::IsCombatAiming() const
 
 float AProjectYakuzaCharacter::GetCombatMoveSpeed() const
 {
-	return static_cast<float>(GetVelocity().Size2D());
+	return DodgeAnimationInput.IsSet() ? DodgeAnimationInput->X : static_cast<float>(GetVelocity().Size2D());
 }
 
 float AProjectYakuzaCharacter::GetCombatMoveDirection() const
 {
+	if (DodgeAnimationInput.IsSet())
+	{
+		return DodgeAnimationInput->Y;
+	}
 	const FVector Velocity = GetVelocity();
 
 	if (Velocity.SizeSquared2D() <= FMath::Square(1.0))

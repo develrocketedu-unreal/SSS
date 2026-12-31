@@ -2,33 +2,29 @@
 
 #include "Character/EnemyCharacter.h"
 #include "Combat/Enemy/EnemySpawner.h"
-
 #include "Growth/XPOrb.h"
-#include "Engine/SkeletalMesh.h"
-#include "Animation/AnimSequenceTransformProviderData.h"
-#include "Animation/AnimSequence.h"
-#include "Animation/BlendSpace.h"
 
-bool FMassEnemyDefinition::IsConfigured() const
+bool FEnemySpawnEntry::ResolveMassEnemy(FMassEnemyDefinition& Out) const
 {
-	// 인스턴스 메시와 재생 데이터가 맞아야 기본 시퀀스와 이동 레이어를 함께 사용할 수 있다.
-	if (MovementProvider && (MovementProvider->GetSkinnedAsset() != Mesh.Get()
-		|| !FMath::IsWithinInclusive(AnimationMinScreenSize, -1.f, 1.f)
-		|| MovementProvider->GetNumLayers() < 2
-		|| MovementProvider->GetSequences().IsEmpty() || !MovementProvider->GetSequences()[0].Sequence
-		|| MovementProvider->GetBlendSpaces().IsEmpty() || !MovementProvider->GetBlendSpaces()[0].BlendSpace))
+	if (!bUseMass || !IsValid(MassEnemyData) || XPOverride < INDEX_NONE || !MassEnemyData->Definition.IsConfigured())
 	{
 		return false;
 	}
-	return IsValid(Mesh) && MeshOffset.IsValid()
-		&& FMath::IsFinite(MaxHealth) && MaxHealth > 0
-		&& FMath::IsFinite(AttackPower) && AttackPower >= 0
-		&& FMath::IsFinite(Speed) && Speed > 0
-		&& FMath::IsFinite(AcceptanceRadius) && AcceptanceRadius >= 0
-		&& FMath::IsFinite(Radius) && Radius > 0
-		&& FMath::IsFinite(HalfHeight) && HalfHeight >= Radius
-		&& FMath::IsWithinInclusive(WalkableFloorZ, 0.f, 1.f)
-		&& (OrbClass ? XP > 0 && !OrbClass->HasAnyClassFlags(CLASS_Abstract) : XP == 0);
+	// 공유 적 데이터는 수정하지 않고 스폰할 개체에만 보상을 덮어쓴다.
+	Out = MassEnemyData->Definition;
+	if (XPOverride != INDEX_NONE)
+	{
+		Out.XP = XPOverride;
+		if (XPOverride == 0)
+		{
+			Out.OrbClass = nullptr;
+		}
+		else if (!Out.OrbClass)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 int32 FWaveDefinition::SelectEntry(double Roll) const
@@ -102,8 +98,9 @@ FString UStageWaveData::GetValidationError() const
 		for (int32 EntryIndex = 0; EntryIndex < Wave.EnemyEntries.Num(); ++EntryIndex)
 		{
 			const FEnemySpawnEntry& Entry = Wave.EnemyEntries[EntryIndex];
+			FMassEnemyDefinition Definition;
 			if (!FMath::IsFinite(Entry.SpawnWeight) || Entry.SpawnWeight < 0.f
-				|| (Entry.SpawnWeight > 0.f && (Entry.bUseMass ? !Entry.MassEnemy.IsConfigured()
+				|| (Entry.SpawnWeight > 0.f && (Entry.bUseMass ? !Entry.ResolveMassEnemy(Definition)
 					: !IsValid(Entry.EnemyClass.Get()) || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract))))
 			{
 				return FString::Printf(TEXT("Waves[%d].EnemyEntries[%d] invalid SpawnWeight or enemy definition"), Index, EntryIndex);

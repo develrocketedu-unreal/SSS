@@ -1,6 +1,8 @@
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 
 #include "GameplayEffectExtension.h"
+#include "GameplayEffectAggregator.h"
+#include "AbilitySystem/ProjectGameplayTags.h"
 #include "Net/UnrealNetwork.h"
 
 namespace
@@ -59,6 +61,23 @@ void UBaseAttributeSet::PreAttributeBaseChange(const FGameplayAttribute& Attribu
 	{
 		NewValue = FMath::Clamp(NewValue, MinAttackSpeed, MaxAttackSpeed);
 	}
+}
+
+bool UBaseAttributeSet::PreGameplayEffectExecute(FGameplayEffectModCallbackData& Data)
+{
+	if (!Super::PreGameplayEffectExecute(Data))
+	{
+		return false;
+	}
+
+	// 공격자의 타격과 쿨타임은 유지하고, 체력을 감소시키는 실행만 거부한다.
+	const auto& Mod = Data.EvaluatedData;
+	if (Mod.Attribute == GetHealthAttribute() && Data.Target.HasMatchingGameplayTag(ProjectGameplayTags::State_Invulnerable))
+	{
+		const float Base = Health.GetBaseValue();
+		return FAggregator::StaticExecModOnBaseValue(Base, Mod.ModifierOp, Mod.Magnitude) >= Base;
+	}
+	return true;
 }
 
 void UBaseAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCallbackData& Data)
