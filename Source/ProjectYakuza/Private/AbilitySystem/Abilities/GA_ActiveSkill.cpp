@@ -11,6 +11,9 @@
 #include "GameFramework/Actor.h"
 #include "Kismet/GameplayStatics.h"
 
+#include "Combat/Targeting/AimIndicator.h"
+#include "System/ProjectYakuzaPlayerController.h"
+
 UGA_ActiveSkill::UGA_ActiveSkill()
 {
 	// ASC마다 독립적인 Ability 인스턴스를 유지한다.
@@ -150,6 +153,10 @@ void UGA_ActiveSkill::ActivateAbility(const FGameplayAbilitySpecHandle Handle, c
 
 	Task->OnAimCancelled.AddUObject(this, &UGA_ActiveSkill::HandleAimCancelled);
 
+	// 최초 Task 실행에서 발생하는 조준 결과를 놓치지 않도록
+	// 활성화 전에 표시 요청을 시작한다.
+	BeginAimIndicator(ActorInfo, AimValues);
+
 	// GAS의 기존 Task 활성화 절차를 사용한다.
 	Task->ReadyForActivation();
 
@@ -210,9 +217,16 @@ void UGA_ActiveSkill::HandleAimUpdated(const FSkillAimResult& AimResult)
 		return;
 	}
 
-	// 범위 표시에서 사용할 최신 조준 결과를 갱신한다.
+	// 기존 스킬 미리보기 조회 기능을 유지한다.
 	CachedAimResult = AimResult;
 	bHasValidAim = true;
+
+	// 조준 Task가 계산한 결과를 표시 Actor에 전달한다.
+	// 별도의 커서 추적이나 범위 계산은 수행하지 않는다.
+	if (AAimIndicator* Indicator = AimIndicator.Get())
+	{
+		Indicator->UpdateAim(AimRequestId, AimResult);
+	}
 }
 
 void UGA_ActiveSkill::HandleAimInvalidated()
@@ -220,6 +234,13 @@ void UGA_ActiveSkill::HandleAimInvalidated()
 	// 이전 정상 위치가 계속 표시되지 않도록 무효화한다.
 	// 조준 자체는 유지한다.
 	bHasValidAim = false;
+
+	// 마지막 정상 위치에 범위가 남아 있지 않도록 숨긴다.
+	// 표시 요청 자체는 유지하므로 정상 좌표가 들어오면 복구된다.
+	if (AAimIndicator* Indicator = AimIndicator.Get())
+	{
+		Indicator->InvalidateAim(AimRequestId);
+	}
 }
 
 void UGA_ActiveSkill::HandleAimConfirmed(const FSkillAimResult& AimResult)
@@ -348,11 +369,81 @@ void UGA_ActiveSkill::EndAbility(const FGameplayAbilitySpecHandle Handle, const 
 	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
 }
 
+void UGA_ActiveSkill::BeginAimIndicator(const FGameplayAbilityActorInfo* ActorInfo, const FSkillAimValues& AimValues)
+{
+	// 이전 실행에서 남아 있을 수 있는 표시 요청을 정리한다.
+	EndAimIndicator();
+
+	if (!ActorInfo)
+	{
+		return;
+	}
+
+	// GAS에서 이미 관리하는 PlayerController 정보를 재사용한다.
+	AProjectYakuzaPlayerController* PC = Cast<AProjectYakuzaPlayerController>(ActorInfo->PlayerController.Get());
+
+	if (!IsValid(PC))
+	{
+		return;
+	}
+
+	// 다른 Pawn으로 교체된 이후 이전 Ability가
+	// 새 캐릭터의 표시 Actor를 사용하는 것을 차단한다.
+	if (PC->GetPawn() != ActorInfo->AvatarActor.Get())
+	{
+		return;
+	}
+
+	// 기존 표시 Actor를 재사용하거나 최초 요청 시 생성한다.
+	AAimIndicator* Indicator = PC->GetOrCreateAimIndicator();
+
+	if (!IsValid(Indicator))
+	{
+		return;
+	}
+
+	// 강화 단계 평가가 완료된 범위 수치를 그대로 전달한다.
+	const FGuid RequestId = Indicator->BeginAim(EAimPurpose::Skill, AimValues);
+
+	// 표시 요청에 성공했을 때만 참조와 식별자를 저장한다.
+	if (!RequestId.IsValid())
+	{
+		return;
+	}
+
+	AimIndicator = Indicator;
+	AimRequestId = RequestId;
+}
+
+void UGA_ActiveSkill::EndAimIndicator()
+{
+	// 현재 Ability가 보관한 요청 정보만 가져온다.
+	AAimIndicator* Indicator = AimIndicator.Get();
+	const FGuid RequestId = AimRequestId;
+
+	// 중복 종료 및 재진입에 대비하여 먼저 초기화한다.
+	AimIndicator.Reset();
+	AimRequestId.Invalidate();
+
+	if (!IsValid(Indicator) || !RequestId.IsValid())
+	{
+		return;
+	}
+
+	// Indicator에서 요청 식별자를 검사하므로
+	// 이미 시작된 다른 스킬의 표시는 종료되지 않는다.
+	Indicator->EndAim(RequestId);
+}
+
 void UGA_ActiveSkill::ResetAimState()
 {
+	// 현재 Ability가 시작한 표시 요청만 종료한다.
+	EndAimIndicator();
+
 	// Task 소유권은 GAS가 관리하므로 참조만 초기화한다.
 	AimTask.Reset();
 
+	// 이전 실행의 조준 결과가 재사용되지 않도록 초기화한다.
 	CachedAimResult = FSkillAimResult{};
 
 	bHasValidAim = false;

@@ -23,6 +23,7 @@
 #include "ProjectYakuza.h"
 #include "UObject/UObjectGlobals.h"
 #include "Growth/GrowthComponent.h"
+#include "Combat/Targeting/AimIndicator.h"
 
 void AProjectYakuzaPlayerController::SetupInputComponent()
 {
@@ -36,7 +37,7 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 
 	UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(InputComponent);
 	UEnhancedInputLocalPlayerSubsystem* InputSubsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer());
-	
+
 	if (!EnhancedInput || !InputSubsystem)
 	{
 		UE_LOG(LogProjectYakuza, Error, TEXT("'%s' requires an Enhanced Input component and a local player subsystem for movement."), *GetNameSafe(this));
@@ -126,9 +127,86 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 	}
 }
 
+AAimIndicator* AProjectYakuzaPlayerController::GetOrCreateAimIndicator()
+{
+	// 조준 범위는 해당 플레이어의 화면에서만 사용한다.
+	if (!IsLocalController())
+	{
+		return nullptr;
+	}
+
+	// 조종 중인 캐릭터가 없는 상태에서는 생성하지 않는다.
+	if (!IsValid(GetPawn()))
+	{
+		return nullptr;
+	}
+
+	// 이미 생성된 Actor가 정상적으로 존재하면 재사용한다.
+	if (IsValid(AimIndicator.Get()))
+	{
+		return AimIndicator.Get();
+	}
+
+	UWorld* World = GetWorld();
+
+	// 월드 종료 과정에서 새로운 Actor가 생성되는 것을 방지한다.
+	if (!IsValid(World) || World->bIsTearingDown)
+	{
+		return nullptr;
+	}
+
+	FActorSpawnParameters SpawnParams;
+
+	// 표시 Actor의 소유자는 로컬 PlayerController다.
+	SpawnParams.Owner = this;
+
+	// 조준 표시는 물리 충돌이나 생성 위치의 영향을 받지 않는다.
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	// 실행 중에만 사용하는 표시 객체다.
+	SpawnParams.ObjectFlags |= RF_Transient;
+
+	AimIndicator = World->SpawnActor<AAimIndicator>(AAimIndicator::StaticClass(),
+		FTransform::Identity, SpawnParams);
+
+	return AimIndicator.Get();
+}
+
+void AProjectYakuzaPlayerController::DestroyAimIndicator()
+{
+	// Destroy 과정에서 발생할 수 있는 재진입에 대비하여
+	// 소유 참조를 먼저 해제한다.
+	AAimIndicator* Indicator = AimIndicator.Get();
+
+	AimIndicator = nullptr;
+
+	// 이미 제거된 Actor에 대한 중복 Destroy를 방지한다.
+	if (IsValid(Indicator))
+	{
+		Indicator->Destroy();
+	}
+}
+
+void AProjectYakuzaPlayerController::SetPawn(APawn* InPawn)
+{
+	// 동일한 Pawn이 다시 지정될 때는 기존 표시 Actor를 유지한다.
+	if (GetPawn() != InPawn)
+	{
+		DestroyAimIndicator();
+	}
+
+	// 엔진의 기존 Pawn 설정 절차를 유지한다.
+	Super::SetPawn(InPawn);
+}
+
 void AProjectYakuzaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// 기존 이동 및 스킬 입력 바인딩을 해제한다.
 	RemoveMovementInput();
+
+	// 로컬 플레이어가 소유하던 표시 Actor를 정리한다.
+	DestroyAimIndicator();
+
 	Super::EndPlay(EndPlayReason);
 }
 

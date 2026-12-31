@@ -8,6 +8,7 @@
 #include "Misc/Optional.h"
 #include "ProjectYakuzaPlayerController.generated.h"
 
+class AAimIndicator;
 class UEnhancedInputComponent;
 class UEnhancedInputLocalPlayerSubsystem;
 class UInputAction;
@@ -21,11 +22,38 @@ class AProjectYakuzaPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 
+public:
+	/**
+	 * 로컬 플레이어가 공유하는 조준 범위 표시 Actor를 반환한다.
+	 *
+	 * 최초 요청 시 생성하며 이후에는 기존 인스턴스를 재사용한다.
+	 * 액티브 스킬과 일반 공격의 조준 표시에 공통으로 사용한다.
+	 *
+	 * 생성할 수 없는 환경에서는 nullptr을 반환한다.
+	 */
+	AAimIndicator* GetOrCreateAimIndicator();
+
 protected:
 	virtual void SetupInputComponent() override;
+
+	// 조종 대상이 변경되면 이전 캐릭터의 조준 표시를 정리한다.
+	virtual void SetPawn(APawn* InPawn) override;
+
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+	/**
+	 * 로컬 플레이어가 재사용하는 조준 범위 표시 Actor.
+	 *
+	 * 조준할 때마다 생성과 파괴를 반복하지 않도록 유지한다.
+	 * 런타임에 생성되므로 에셋에 저장하지 않는다.
+	 */
+	UPROPERTY(Transient)
+	TObjectPtr<AAimIndicator> AimIndicator;
+
+	// 현재 소유 중인 조준 표시 Actor를 정리한다.
+	void DestroyAimIndicator();
+
 	void Dodge();
 	uint32 DodgeBindingHandle = 0;
 
