@@ -18,6 +18,7 @@
 #include "InputActionValue.h"
 #include "NavMesh/RecastNavMesh.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "Growth/UI/PlayerHUDComponent.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
 #include "ProjectYakuza.h"
@@ -242,4 +243,9 @@ void AProjectYakuzaPlayerController::RemoveMovementInput()
 
 	MovementInputComponent.Reset();
 	MovementInputSubsystem.Reset();
+}
+
+AProjectYakuzaPlayerController::AProjectYakuzaPlayerController()
+{
+	CreateDefaultSubobject<UPlayerHUDComponent>(TEXT("PlayerHUD"));
 }

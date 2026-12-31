@@ -41,6 +41,12 @@ public class ProjectYakuza : ModuleRules
 			"ProjectYakuza/Variant_TwinStick/UI"
 		});
 
+		// PIE 생명주기 검사는 에디터에서만 사용한다.
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("UnrealEd");
+		}
+
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 

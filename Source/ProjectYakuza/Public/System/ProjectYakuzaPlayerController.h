@@ -65,6 +65,7 @@ private:
 	double NextMoveUpdateTime = 0.0;
 	TOptional<double> PathSteeringYaw;
 	bool bSmoothPathTurn = false;
+
+public:
+	AProjectYakuzaPlayerController();
 };
-
-
