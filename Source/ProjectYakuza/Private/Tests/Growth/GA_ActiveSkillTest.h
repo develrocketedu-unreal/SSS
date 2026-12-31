@@ -65,6 +65,23 @@ public:
 	 */
 	bool bKeepActiveForTaskTest = false;
 
+	/**
+	 * GA와 조준 Task의 통합 검증에서만
+	 * 실제 공통 부모 클래스의 활성화 절차를 실행한다.
+	 *
+	 * 기본값을 false로 유지하여 기존 테스트에 영향을 주지 않는다.
+	 */
+	bool bUseParentActivation = false;
+
+	// 개별 스킬의 실행 준비 상태를 테스트에서 제어한다.
+	bool bAllowSkillExecution = true;
+
+	// 실제 스킬 효과 실행 횟수를 기록한다.
+	int32 ExecutionCount = 0;
+
+	// 마지막으로 실행된 스킬의 조준 결과를 보관한다.
+	FSkillAimResult LastExecutedAim{};
+
 	// 실제 ActivateAbility 호출 횟수
 	int32 ActivationCount = 0;
 
@@ -87,11 +104,40 @@ protected:
 		// 선택한 슬롯의 Ability가 실행되었는지 검증하기 위한 핸들이다.
 		LastActivatedHandle = Handle;
 
+		// 통합 테스트에서는 실제 공통 부모 클래스의
+		// 조준 및 스킬 실행 절차를 그대로 사용한다.
+		if (bUseParentActivation)
+		{
+			Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
+
+			return;
+		}
+
 		// 일반 발동 테스트에서는 기존처럼 즉시 종료한다.
 		// 조준 Task 테스트에서는 외부에서 종료할 때까지 유지한다.
 		if (!bKeepActiveForTaskTest)
 		{
 			EndAbility(Handle, ActorInfo, ActivationInfo, false, false);
 		}
+	}
+
+	/**
+	 * 실제 투사체 및 데이터 에셋 없이
+	 * 개별 스킬의 실행 준비 여부를 제어한다.
+	 */
+	virtual bool CanExecuteSkill(const FSkillAimResult& AimResult) const override
+	{
+		return bAllowSkillExecution;
+	}
+
+	/**
+	 * 실제 공격 효과 대신 발동 횟수와
+	 * 최종 조준 결과를 기록한다.
+	 */
+	virtual void ExecuteSkill(const FSkillAimResult& AimResult) override
+	{
+		++ExecutionCount;
+
+		LastExecutedAim = AimResult;
 	}
 };
