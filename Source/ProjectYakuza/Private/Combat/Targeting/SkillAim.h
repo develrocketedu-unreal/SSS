@@ -12,6 +12,14 @@
 namespace SkillAim
 {
 	/**
+	 * 강화 단계가 적용된 조준 범위 수치의 유효성을 검사한다.
+	 *
+	 * 조준 계산, 실제 범위 판정 및 범위 시각화에서
+	 * 동일한 데이터 검증 규칙을 사용한다.
+	 */
+	bool IsValidAimValues(const FSkillAimValues& Values);
+
+	/**
 	* 스킬 강화 단계에 대응하는 조준 수치를 평가한다.
 	* 실패 시 기존 출력 결과를 유지한다.
 	*/

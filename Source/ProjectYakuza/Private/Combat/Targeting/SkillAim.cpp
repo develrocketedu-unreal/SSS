@@ -33,63 +33,63 @@ namespace
 
 		return true;
 	}
+}
 
-	/**
-	 * 조준 범위 형태에 따라 실제로 필요한 수치를 검사한다.
-	 * 수치 평가와 런타임 조준 계산에서 동일한 검증 규칙을 사용한다.
+/**
+ * 조준 범위 형태에 따라 실제로 필요한 수치를 검사한다.
+ * 수치 평가와 런타임 조준 계산에서 동일한 검증 규칙을 사용한다.
 	 */
-	bool IsValidAimValues(const FSkillAimValues& Values)
+bool SkillAim::IsValidAimValues(const FSkillAimValues& Values)
+{
+	// 모든 수치는 유한한 음수 아닌 값이어야 한다.
+	if (!FMath::IsFinite(Values.Range) || !FMath::IsFinite(Values.Radius) || !FMath::IsFinite(Values.InnerRadius) ||
+		!FMath::IsFinite(Values.Angle) || !FMath::IsFinite(Values.Width) || Values.Range < 0.0f ||
+		Values.Radius < 0.0f || Values.InnerRadius < 0.0f || Values.Angle < 0.0f ||
+		Values.Angle > 360.0f || Values.Width < 0.0f)
 	{
-		// 모든 수치는 유한한 음수 아닌 값이어야 한다.
-		if (!FMath::IsFinite(Values.Range) || !FMath::IsFinite(Values.Radius) || !FMath::IsFinite(Values.InnerRadius) ||
-			!FMath::IsFinite(Values.Angle) || !FMath::IsFinite(Values.Width) || Values.Range < 0.0f ||
-			Values.Radius < 0.0f || Values.InnerRadius < 0.0f || Values.Angle < 0.0f ||
-			Values.Angle > 360.0f || Values.Width < 0.0f)
-		{
-			return false;
-		}
+		return false;
+	}
 
-		// 정의되지 않은 기준점은 허용하지 않는다.
-		if (Values.Origin != ESkillAimOrigin::Caster && Values.Origin != ESkillAimOrigin::Cursor)
-		{
-			return false;
-		}
+	// 정의되지 않은 기준점은 허용하지 않는다.
+	if (Values.Origin != ESkillAimOrigin::Caster && Values.Origin != ESkillAimOrigin::Cursor)
+	{
+		return false;
+	}
 
-		// 커서 지정형 스킬은 최대 사거리가 필요하다.
-		if (Values.Origin == ESkillAimOrigin::Cursor && Values.Range <= 0.0f)
-		{
-			return false;
-		}
+	// 커서 지정형 스킬은 최대 사거리가 필요하다.
+	if (Values.Origin == ESkillAimOrigin::Cursor && Values.Range <= 0.0f)
+	{
+		return false;
+	}
 
-		switch (Values.Shape)
-		{
-		case ESkillAimShape::Cone:
-			// 부채꼴은 시전자 기준 사거리와 전체 확산각이 필요하다.
-			return Values.Origin == ESkillAimOrigin::Caster &&
-				Values.Range > 0.0f &&
-				Values.Angle > 0.0f;
+	switch (Values.Shape)
+	{
+	case ESkillAimShape::Cone:
+		// 부채꼴은 시전자 기준 사거리와 전체 확산각이 필요하다.
+		return Values.Origin == ESkillAimOrigin::Caster &&
+			Values.Range > 0.0f &&
+			Values.Angle > 0.0f;
 
-		case ESkillAimShape::Line:
-			// 직선형 범위에는 길이와 전체 폭이 필요하다.
-			return Values.Origin == ESkillAimOrigin::Caster &&
-				Values.Range > 0.0f &&
-				Values.Width > 0.0f;
+	case ESkillAimShape::Line:
+		// 직선형 범위에는 길이와 전체 폭이 필요하다.
+		return Values.Origin == ESkillAimOrigin::Caster &&
+			Values.Range > 0.0f &&
+			Values.Width > 0.0f;
 
-		case ESkillAimShape::Circle:
-			// 원형 범위는 외부 반경이 필요하다.
-			return Values.Radius > 0.0f;
+	case ESkillAimShape::Circle:
+		// 원형 범위는 외부 반경이 필요하다.
+		return Values.Radius > 0.0f;
 
-		case ESkillAimShape::Ring:
-			// 도넛형은 내부 반경이 외부 반경보다 작아야 한다.
-			return Values.InnerRadius > 0.0f &&
-				Values.InnerRadius < Values.Radius;
+	case ESkillAimShape::Ring:
+		// 도넛형은 내부 반경이 외부 반경보다 작아야 한다.
+		return Values.InnerRadius > 0.0f &&
+			Values.InnerRadius < Values.Radius;
 
-		case ESkillAimShape::None:
-		default:
-			// 조준이 필요하지 않은 즉시 시전 스킬은
-			// 조준 계산 경로를 사용하지 않는다.
-			return false;
-		}
+	case ESkillAimShape::None:
+	default:
+		// 조준이 필요하지 않은 즉시 시전 스킬은
+		// 조준 계산 경로를 사용하지 않는다.
+		return false;
 	}
 }
 
