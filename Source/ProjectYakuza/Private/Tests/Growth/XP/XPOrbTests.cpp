@@ -14,7 +14,7 @@
 #include "Components/SphereComponent.h"
 #include "EngineUtils.h"
 #include <limits>
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 
 namespace XPOrbTest
 {

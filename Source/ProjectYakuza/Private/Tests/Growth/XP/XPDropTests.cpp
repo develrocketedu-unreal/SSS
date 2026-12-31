@@ -3,7 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include "Growth/XPDropSubsystem.h"
 #include "Growth/GrowthTypes.h"
 #include "Growth/XPOrb.h"

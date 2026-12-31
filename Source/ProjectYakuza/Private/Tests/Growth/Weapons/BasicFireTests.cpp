@@ -17,7 +17,7 @@
 #include "GameplayAbilitySpec.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include <limits>
 
 // 실제 투사체 충돌 및 피해 적용 검증

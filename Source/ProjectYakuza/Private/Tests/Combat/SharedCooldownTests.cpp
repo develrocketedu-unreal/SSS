@@ -7,7 +7,7 @@
 #include "GameplayEffect.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
-#include "Tests/Growth/GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSharedCooldownTest, "ProjectYakuza.Abilities.SharedCooldown",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

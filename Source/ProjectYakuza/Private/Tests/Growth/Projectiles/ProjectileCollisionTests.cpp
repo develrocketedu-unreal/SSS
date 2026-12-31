@@ -16,7 +16,7 @@
 #include "Combat/Wave/StageWaveData.h"
 
 // 기존 성장 자동화 테스트의 월드 생성 및 정리 기능
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include "Misc/ScopeExit.h"
 
 // 비정상적인 부동소수점 입력 검증

@@ -3,8 +3,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
-#include "AugmentTestHelpers.h"
-#include "GA_ActiveSkillTest.h"
+#include "Tests/Growth/Shared/AugmentTestHelpers.h"
+#include "Tests/Growth/Shared/GA_ActiveSkillTest.h"
 
 #include "AbilitySystemComponent.h"
 #include "GameplayAbilitySpec.h"

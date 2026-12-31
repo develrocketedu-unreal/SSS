@@ -8,7 +8,7 @@
 #include "Engine/World.h"
 #include "Combat/Enemy/MassEnemySubsystem.h"
 #include "Combat/Enemy/EnemySimulationFragment.h"
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include "Misc/ScopeExit.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
