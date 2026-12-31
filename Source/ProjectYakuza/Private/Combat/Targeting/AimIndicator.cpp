@@ -1,23 +1,63 @@
 ﻿// Fill out your copyright notice in the Description page of Project Settings.
 
-
 #include "Combat/Targeting/AimIndicator.h"
 
+#include "Combat/Targeting/AimDecal.h"
 #include "Combat/Targeting/SkillAim.h"
+
+#include "Components/DecalComponent.h"
+#include "Components/SceneComponent.h"
+#include "Materials/MaterialInterface.h"
 
 AAimIndicator::AAimIndicator()
 {
-	// 기존 조준 Task의 갱신 이벤트를 사용하므로
+	// 기존 조준 Task에서 전달하는 이벤트를 사용한다.
 	// 별도의 Actor Tick은 실행하지 않는다.
 	PrimaryActorTick.bCanEverTick = false;
 
-	// 로컬 플레이어의 조준 정보만 표시한다.
+	// 로컬 플레이어의 조준 범위만 표시한다.
 	bReplicates = false;
+
+	// 효과 범위와 최대 시전 사거리의 공통 기준점.
+	SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
+
+	SetRootComponent(SceneRoot);
+
+	SceneRoot->SetMobility(EComponentMobility::Movable);
+
+	// 실제 스킬 효과 범위.
+	EffectDecal = CreateDefaultSubobject<UDecalComponent>(TEXT("EffectDecal"));
+
+	// 커서 지정형 스킬의 최대 시전 사거리.
+	RangeDecal = CreateDefaultSubobject<UDecalComponent>(TEXT("RangeDecal"));
+
+	// 두 Decal에 동일한 기본 설정을 적용한다.
+	UDecalComponent* const Decals[] =
+	{
+		EffectDecal.Get(),
+		RangeDecal.Get()
+	};
+
+	for (UDecalComponent* Decal : Decals)
+	{
+		Decal->SetupAttachment(SceneRoot);
+
+		Decal->SetMobility(EComponentMobility::Movable);
+
+		// 실제 투영 크기는 Transform의 Scale로 적용한다.
+		Decal->DecalSize = FVector::OneVector;
+
+		// 화면 점유율에 따른 자동 페이드 제거.
+		Decal->SetFadeScreenSize(0.0f);
+
+		// 유효한 조준 결과가 전달되기 전까지 숨긴다.
+		Decal->SetVisibility(false);
+	}
 
 	// 조준 표시는 전투 및 이동 충돌에 참여하지 않는다.
 	SetActorEnableCollision(false);
 
-	// 정상적인 표시 요청과 조준 결과가 전달되기 전까지 숨긴다.
+	// 최초 표시 요청이 들어오기 전까지 Actor를 숨긴다.
 	SetActorHiddenInGame(true);
 }
 
@@ -150,8 +190,11 @@ bool AAimIndicator::UpdateAim(const FGuid& RequestId, const FSkillAimResult& Res
 
 	bHasValidResult = true;
 
-	// 다음 단계에서 Decal 위치 및 방향 갱신을 연결한다.
+	// 정상 조준 결과가 전달되었으므로 Actor 표시를 허용한다.
 	SetActorHiddenInGame(false);
+
+	// 기존 조준 계산 결과에 맞춰 Decal 위치와 크기를 갱신한다.
+	RefreshDecals();
 
 	return true;
 }
@@ -164,11 +207,13 @@ bool AAimIndicator::InvalidateAim(const FGuid& RequestId)
 		return false;
 	}
 
-	// 범위 설정과 요청 식별자는 유지한다.
-	// 잘못된 위치와 방향만 제거한다.
+	// 현재 좌표 결과만 무효화한다.
+	// 표시 요청과 범위 설정은 유지한다.
 	CachedResult = FSkillAimResult{};
-
 	bHasValidResult = false;
+
+	// 이전 정상 좌표의 효과 및 사거리 표시를 제거한다.
+	HideDecals();
 
 	SetActorHiddenInGame(true);
 
@@ -195,14 +240,16 @@ void AAimIndicator::ResetAimState()
 
 	CurrentPurpose = EAimPurpose::None;
 
-	// 기존 스킬의 범위와 위치 데이터가
-	// 다음 요청에 남지 않도록 초기화한다.
+	// 이전 요청에서 사용한 범위와 좌표를 초기화한다.
 	CachedValues = FSkillAimValues{};
 	CachedResult = FSkillAimResult{};
 
 	bHasValidResult = false;
 
-	// Actor를 제거하지 않고 다음 요청에서 재사용한다.
+	// 표시 컴포넌트는 제거하지 않고 숨겨서 재사용한다.
+	HideDecals();
+
+	// 새로운 요청이 들어오기 전까지 Actor를 숨긴다.
 	SetActorHiddenInGame(true);
 }
 
@@ -219,4 +266,82 @@ bool AAimIndicator::TryGetAimData(FSkillAimValues& OutValues, FSkillAimResult& O
 	OutResult = CachedResult;
 
 	return true;
+}
+
+void AAimIndicator::ApplyDecalPlacement(UDecalComponent* Decal, const FAimDecalPlacement& Placement)
+{
+	if (!IsValid(Decal))
+	{
+		return;
+	}
+
+	// 기존 AimDecal에서 계산 및 검증이 완료된
+	// 회전, 위치, 투영 크기를 하나의 Transform으로 구성한다.
+	const FTransform DecalTransform(Placement.Rotation, Placement.Location, Placement.DecalSize);
+
+	// 이전 조준과 동일한 배치라면
+	// 불필요한 Transform 갱신을 생략한다.
+	if (!Decal->GetComponentTransform().Equals(DecalTransform))
+	{
+		Decal->SetWorldTransform(DecalTransform);
+	}
+
+	// 머티리얼이 준비되지 않은 경우 기본 Decal이
+	// 화면에 의도치 않게 표시되는 것을 방지한다.
+	const bool bCanRender = IsValid(Decal->GetDecalMaterial());
+
+	Decal->SetVisibility(bCanRender);
+}
+
+void AAimIndicator::HideDecals()
+{
+	// 컴포넌트를 제거하지 않고 표시 상태만 변경한다.
+	if (IsValid(EffectDecal.Get()))
+	{
+		EffectDecal->SetVisibility(false);
+	}
+
+	if (IsValid(RangeDecal.Get()))
+	{
+		RangeDecal->SetVisibility(false);
+	}
+}
+
+void AAimIndicator::RefreshDecals()
+{
+	// 유효한 표시 요청과 조준 결과가 모두 있어야 한다.
+	if (!HasValidAim())
+	{
+		HideDecals();
+		return;
+	}
+
+	// 실제 스킬 효과 범위의 배치 정보를 계산한다.
+	FAimDecalPlacement EffectPlacement{};
+
+	if (!AimDecal::TryBuildEffect(CachedValues, CachedResult, DecalHalfDepth, EffectPlacement))
+	{
+		// 현재 효과 범위를 계산할 수 없다면
+		// 이전 조준 위치가 화면에 남지 않도록 숨긴다.
+		HideDecals();
+		return;
+	}
+
+	// 실제 효과 범위 배치를 적용한다.
+	ApplyDecalPlacement(EffectDecal.Get(), EffectPlacement);
+
+	// 커서 지정형 스킬에 필요한
+	// 최대 시전 거리 표시 정보를 계산한다.
+	FAimDecalPlacement RangePlacement{};
+
+	if (AimDecal::TryBuildRange(CachedValues, CachedResult, DecalHalfDepth, RangePlacement))
+	{
+		ApplyDecalPlacement(RangeDecal.Get(), RangePlacement);
+	}
+	else if (IsValid(RangeDecal.Get()))
+	{
+		// 이전 스킬에서 사용한 보조 사거리 표시가
+		// 다음 스킬에 남아 있지 않도록 숨긴다.
+		RangeDecal->SetVisibility(false);
+	}
 }
