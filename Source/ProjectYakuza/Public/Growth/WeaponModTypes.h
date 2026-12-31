@@ -73,6 +73,16 @@ struct PROJECTYAKUZA_API FWeaponMods
 	bool TryCombine(const FWeaponMods& Other);
 
 	/**
+	 * 기본 사거리에 무기 개조 사거리 배율을 적용한다.
+	 *
+	 * 투사체 최대 이동 거리와 기본 공격 대상 탐색 거리,
+	 * 조준 범위 표시에서 동일한 계산 규칙을 사용한다.
+	 *
+	 * 계산에 실패하면 기존 출력값을 유지한다.
+	 */
+	bool TryCalculateRange(float BaseRange, float& OutRange) const;
+
+	/**
 	 * 기본 투사체 발사 데이터에 현재 무기 개조 수치를 적용한다.
 	 *
 	 * 피해량, 탄속, 사거리 및 충돌 반경 배율을 반영한다.

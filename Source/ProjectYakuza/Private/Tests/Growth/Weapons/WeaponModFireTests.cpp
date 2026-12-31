@@ -164,6 +164,23 @@ bool FWeaponModProjectileRangeTest::RunTest(const FString& Parameters)
 
 		const FString Label(CaseName);
 
+		// 개조 적용 전 투사체의 기본 최대 이동 거리를 계산한다.
+		const float BaseRange = Base.Speed * Base.LifeTime;
+
+		// 공통 사거리 계산 함수가 정상적으로 동작하는지 확인한다.
+		float CalculatedRange = 0.0f;
+
+		if (!TestTrue(Label + TEXT(" - 공통 사거리 계산 성공"),
+			Mods.TryCalculateRange(BaseRange, CalculatedRange)))
+		{
+			bPassed = false;
+			return;
+		}
+
+		// 탄속 배율과 관계없이 예상 사거리가 계산되어야 한다.
+		bPassed &= TestTrue(Label + TEXT(" - 공통 사거리 일치"),
+			FMath::IsNearlyEqual(CalculatedRange, ExpectedRange, 0.001f));
+
 		if (!TestTrue(Label + TEXT(" - 계산 성공"), Mods.TryApplyToProjectile(Base, Result)))
 		{
 			bPassed = false;
@@ -176,9 +193,10 @@ bool FWeaponModProjectileRangeTest::RunTest(const FString& Parameters)
 
 		bPassed &= TestEqual(Label + TEXT(" - 수명"), Result.LifeTime, ExpectedLifeTime);
 
-		// 실제 투사체 이동 거리 계산과 동일한 방식으로 확인한다.
-		bPassed &= TestTrue(Label + TEXT(" - 사거리"),
-			FMath::IsNearlyEqual(Result.Speed * Result.LifeTime, ExpectedRange, 0.001f));
+		// 공통 사거리 계산 결과와 실제 투사체 최대 이동 거리가
+		// 서로 일치하는지 확인한다.
+		bPassed &= TestTrue(Label + TEXT(" - 공통 사거리와 투사체 거리 일치"),
+			FMath::IsNearlyEqual(CalculatedRange, Result.Speed * Result.LifeTime, 0.001f));
 
 		// 탄속과 사거리 변경이 다른 수치에 영향을 주면 안 된다.
 		bPassed &= TestEqual(Label + TEXT(" - 피해량 유지"), Result.Damage, Base.Damage);
@@ -206,6 +224,76 @@ bool FWeaponModProjectileRangeTest::RunTest(const FString& Parameters)
 		0.5f, 2.0f, 900.0f, 8.0f, 7200.0f);
 
 	AddInfo(FString::Printf(TEXT("[ProjectileRange] Cases=%d | Passed=%s"),
+		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
+
+	return bPassed;
+}
+
+/**
+ * 공통 사거리 계산의 비정상 입력 차단과
+ * 계산 실패 시 기존 출력값 보존을 검증한다.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FWeaponModCalculateRangeInvalidTest, "ProjectYakuza.Growth.WeaponMod.CalculateRangeInvalid",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FWeaponModCalculateRangeInvalidTest::RunTest(const FString& Parameters)
+{
+	bool bPassed = true;
+	int32 CaseCount = 0;
+
+	// 계산 실패 시 변경되지 않아야 하는 기존 출력값이다.
+	constexpr float OriginalRange = 1234.0f;
+
+	// 비정상적인 부동소수점 입력을 준비한다.
+	const float NaN = std::numeric_limits<float>::quiet_NaN();
+	const float Infinity = std::numeric_limits<float>::infinity();
+	const float MaxValue = std::numeric_limits<float>::max();
+
+	// 각 실패 조건에 필요한 입력값을 하나의 구조체로 관리한다.
+	struct FInvalidRangeCase
+	{
+		const TCHAR* Name;
+		float BaseRange;
+		float RangeMultiplier;
+	};
+
+	const FInvalidRangeCase Cases[] =
+	{
+		// 기본 사거리 유효성 검사
+		{ TEXT("기본 사거리 0"), 0.0f, 1.0f },
+		{ TEXT("기본 사거리 음수"), -100.0f, 1.0f },
+		{ TEXT("기본 사거리 NaN"), NaN, 1.0f },
+		{ TEXT("기본 사거리 무한대"), Infinity, 1.0f },
+
+		// 사거리 배율 유효성 검사
+		{ TEXT("사거리 배율 0"), 1000.0f, 0.0f },
+		{ TEXT("사거리 배율 음수"), 1000.0f, -1.0f },
+		{ TEXT("사거리 배율 NaN"), 1000.0f, NaN },
+		{ TEXT("사거리 배율 무한대"), 1000.0f, Infinity },
+
+		// 입력값은 정상이지만 곱셈 결과가 유효하지 않은 경우
+		{ TEXT("사거리 계산 오버플로"), MaxValue, 2.0f }
+	};
+
+	for (const FInvalidRangeCase& Case : Cases)
+	{
+		++CaseCount;
+
+		FWeaponMods Mods;
+		Mods.RangeMultiplier = Case.RangeMultiplier;
+
+		float Result = OriginalRange;
+
+		const FString Label(Case.Name);
+
+		// 비정상적인 사거리 계산은 반드시 실패해야 한다.
+		bPassed &= TestFalse(Label + TEXT(" - 계산 실패"), Mods.TryCalculateRange(Case.BaseRange, Result));
+
+		// 계산 실패로 기존 사거리 정보가 손상되면 안 된다.
+		bPassed &= TestEqual(Label + TEXT(" - 기존 출력값 보존"), Result, OriginalRange);
+	}
+
+	AddInfo(FString::Printf(TEXT("[CalculateRangeInvalid] Cases=%d | Passed=%s"),
 		CaseCount, bPassed ? TEXT("True") : TEXT("False")));
 
 	return bPassed;
