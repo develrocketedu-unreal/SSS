@@ -2,6 +2,11 @@
 
 #include "GA_FireRoundTest.h"
 
+#include "Algo/Find.h"
+#include "Engine/DataTable.h"
+#include "Growth/AugmentTypes.h"
+#include "UObject/UnrealType.h"
+
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -30,6 +35,45 @@
 #include "GameFramework/PlayerController.h"
 
 #include "UObject/UObjectIterator.h"
+
+namespace FireRoundRankTest
+{
+	/**
+	 * 실제 화염탄 에셋의 강화 단계별 검증 조건.
+	 *
+	 * 기대 체력은 실제 CurveTable과 독립적으로 관리한다.
+	 * 잘못된 밸런스 데이터가 등록되면 테스트가 실패해야 한다.
+	 */
+	struct FCase
+	{
+		const TCHAR* Name;
+		int32 Rank;
+		float ExpectedHealth;
+	};
+
+	// 초기 체력 100 기준.
+	// 근거리는 3발, 원거리는 1발 명중한다.
+	static constexpr FCase Cases[] =
+	{
+		{ TEXT("GasRank1Near"), 1, 40.0f },
+		{ TEXT("GasRank1Far"),  1, 80.0f },
+
+		{ TEXT("GasRank2Near"), 2, 25.0f },
+		{ TEXT("GasRank2Far"),  2, 75.0f },
+
+		{ TEXT("GasRank3Near"), 3, 10.0f },
+		{ TEXT("GasRank3Far"),  3, 70.0f },
+
+		{ TEXT("MassRank1Near"), 1, 40.0f },
+		{ TEXT("MassRank1Far"),  1, 80.0f },
+
+		{ TEXT("MassRank2Near"), 2, 25.0f },
+		{ TEXT("MassRank2Far"),  2, 75.0f },
+
+		{ TEXT("MassRank3Near"), 3, 10.0f },
+		{ TEXT("MassRank3Far"),  3, 70.0f }
+	};
+}
 
 /**
  * 화염탄의 실제 GAS 시전 및 투사체 피해 검증.
@@ -63,11 +107,31 @@ void FFireRoundTest::GetTests(
 		OutBeautifiedNames.Add(CaseName);
 		OutTestCommands.Add(CaseName);
 	}
+
+	// 실제 화염탄 BP를 이용하는 강화 단계별 테스트를 추가한다.
+	for (const FireRoundRankTest::FCase& Entry : FireRoundRankTest::Cases)
+	{
+		OutBeautifiedNames.Add(Entry.Name);
+		OutTestCommands.Add(Entry.Name);
+	}
 }
 
 bool FFireRoundTest::RunTest(const FString& Parameters)
 {
 	using namespace ProjectilePierceTest;
+
+	// 현재 실행 중인 테스트가 실제 에셋 기반 검증인지 확인한다.
+	// 기존 8종의 테스트에는 대응하는 조건이 없으므로 nullptr을 반환한다.
+	const FireRoundRankTest::FCase* RankCase =
+		Algo::FindByPredicate(FireRoundRankTest::Cases, [&Parameters](const FireRoundRankTest::FCase& Entry)
+		{
+			return Parameters == Entry.Name;
+		});
+
+	const bool bUseAsset = RankCase != nullptr;
+
+	// 기존 테스트는 1단계를 유지한다.
+	const int32 Rank = bUseAsset ? RankCase->Rank : 1;
 
 	// 기존 성장 시스템의 독립 테스트 월드를 재사용한다.
 	UWorld* World = GrowthTest::CreateTestWorld();
@@ -159,8 +223,63 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// 실제 ASC에 화염탄 테스트 GA를 1단계로 지급한다.
-	const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(FGameplayAbilitySpec(UGA_FireRoundTest::StaticClass(), 1));
+	// 기존 실패 조건 테스트에는 테스트 전용 GA를 사용한다.
+	TSubclassOf<UGameplayAbility> AbilityClass = UGA_FireRoundTest::StaticClass();
+
+	if (bUseAsset)
+	{
+		// 실제 게임에서 사용하는 증강 데이터 테이블을 조회한다.
+		const UDataTable* AugmentTable = LoadObject<UDataTable>(nullptr, TEXT("/Game/Game/Gameplay/Growth/Data/DT_Augment.DT_Augment"));
+
+		if (!TestNotNull(TEXT("실제 증강 테이블 로드"), AugmentTable))
+		{
+			return false;
+		}
+
+		// 화염탄 증강에 등록된 실제 GameplayAbility를 사용한다.
+		const FAugmentRow* Row = AugmentTable->FindRow<FAugmentRow>(FName(TEXT("FireRound")), TEXT("FFireRoundTest"));
+
+		if (!TestNotNull(TEXT("화염탄 증강 데이터 조회"), Row))
+		{
+			return false;
+		}
+
+		if (!TestTrue(TEXT("화염탄 액티브 분류"),
+			Row->Kind == EAugmentKind::Active))
+		{
+			return false;
+		}
+
+		if (!TestEqual(TEXT("화염탄 최대 강화 단계"), Row->MaxRank, 3))
+		{
+			return false;
+		}
+
+		UClass* RegisteredClass = Row->AbilityClass.Get();
+
+		if (!TestNotNull(TEXT("화염탄 GA 클래스 등록"), RegisteredClass))
+		{
+			return false;
+		}
+
+		// 다른 종류의 스킬이 잘못 등록된 경우 차단한다.
+		if (!TestTrue(TEXT("화염탄 부모 클래스 확인"), RegisteredClass->IsChildOf(UGA_FireRound::StaticClass())))
+		{
+			return false;
+		}
+
+		// 테스트 전용 GA나 다른 자식 BP의 오등록도 검출한다.
+		if (!TestEqual(TEXT("실제 화염탄 BP 확인"), RegisteredClass->GetPathName(),
+			FString(TEXT("/Game/Game/AbilitySystem/Abilities/GA_FireRound_Player.GA_FireRound_Player_C"))))
+		{
+			return false;
+		}
+
+		AbilityClass = Row->AbilityClass;
+	}
+
+	// 지정된 강화 단계로 실제 ASC에 GA를 지급한다.
+	const FGameplayAbilitySpecHandle Handle = ASC->GiveAbility(FGameplayAbilitySpec(AbilityClass, Rank));
 
 	if (!TestTrue(TEXT("화염탄 GA 지급"), Handle.IsValid()))
 	{
@@ -184,16 +303,35 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	// 클래스 기본 객체를 변경하지 않도록
-	// ASC가 소유하는 실제 인스턴스를 조회한다.
-	UGA_FireRoundTest* Ability = Cast<UGA_FireRoundTest>(Spec->GetPrimaryInstance());
+	// 실제 AbilitySpec에 요청한 강화 단계가 적용됐는지 확인한다.
+	if (!TestEqual(TEXT("화염탄 GA 강화 단계"), Spec->Level, Rank))
+	{
+		return false;
+	}
+
+	// 테스트용 GA와 실제 BP가 공통으로 상속하는 부모 클래스로 조회한다.
+	UGA_FireRound* Ability = Cast<UGA_FireRound>(Spec->GetPrimaryInstance());
 
 	if (!TestNotNull(TEXT("화염탄 GA 인스턴스"), Ability))
 	{
 		return false;
 	}
 
-	Ability->ConfigureTest(DamageEffect, CooldownEffect, CooldownTag);
+	// 테스트 전용 기능이 필요한 경우에만 사용한다.
+	UGA_FireRoundTest* TestAbility = nullptr;
+
+	if (!bUseAsset)
+	{
+		TestAbility = Cast<UGA_FireRoundTest>(Ability);
+
+		if (!TestNotNull(TEXT("테스트 전용 화염탄 GA"), TestAbility))
+		{
+			return false;
+		}
+
+		// 실제 BP의 GE와 쿨다운 설정을 덮어쓰지 않도록 한다.
+		TestAbility->ConfigureTest(DamageEffect, CooldownEffect, CooldownTag);
+	}
 
 	// 실제 GAS 커밋 성공 횟수를 별도로 측정한다.
 	int32 CommitCount = 0;
@@ -225,16 +363,16 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 	const bool bMass = Parameters.StartsWith(TEXT("Mass"));
 	const bool bNear = Parameters.EndsWith(TEXT("Near"));
 
-	// 실제 데이터 설정 오류를 재현한다.
-	if (bMissingDamageGE)
+	// 테스트 전용 GA에서만 피해 GE 누락 상황을 재현한다.
+	if (bMissingDamageGE && TestAbility)
 	{
-		Ability->ClearTestDamageEffect();
+		TestAbility->ClearTestDamageEffect();
 	}
 
-	// 기존 다중 발사 최대 허용 수는 64발이다.
-	if (bInvalidCount)
+	// 테스트 전용 GA에서만 최대 발사 수 초과 상황을 재현한다.
+	if (bInvalidCount && TestAbility)
 	{
-		Ability->SetTestProjectileCount(65);
+		TestAbility->SetTestProjectileCount(65);
 	}
 
 	// 거리 외에는 동일한 충돌 조건을 사용한다.
@@ -285,7 +423,13 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 
 	// 조준을 시작한 시점에는 아직 비용과 공격이 발생하지 않는다.
 	TestEqual(TEXT("조준 중 커밋 횟수"), CommitCount, 0);
-	TestEqual(TEXT("조준 중 실행 횟수"), Ability->ExecutionCount, 0);
+
+	// 실행 횟수는 테스트 전용 GA에서만 직접 측정한다.
+	if (TestAbility)
+	{
+		TestEqual(TEXT("조준 중 실행 횟수"), TestAbility->ExecutionCount, 0);
+	}
+
 	TestEqual(TEXT("조준 중 투사체 수"), Projectiles->GetActiveProjectileCount(), 0);
 
 	if (bCancel)
@@ -318,9 +462,39 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 
 		FSkillAimValues AimValues{};
 
-		if (!TestTrue(TEXT("화염탄 조준 수치 평가"), Ability->GetTestAimValues(AimValues)))
+		if (TestAbility)
 		{
-			return false;
+			// 기존 테스트 전용 GA의 조준 평가 기능을 재사용한다.
+			if (!TestTrue(TEXT("화염탄 조준 수치 평가"), TestAbility->GetTestAimValues(AimValues)))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			// 실제 BP가 상속받은 조준 설정을 리플렉션으로 조회한다.
+			const FStructProperty* AimProperty =
+				FindFProperty<FStructProperty>(Ability->GetClass(), TEXT("AimConfig"));
+
+			// 조회한 프로퍼티가 올바른 조준 설정 구조체인지 검사한다.
+			if (!TestTrue(TEXT("조준 설정 프로퍼티 확인"), AimProperty && AimProperty->Struct == FSkillAimConfig::StaticStruct()))
+			{
+				return false;
+			}
+
+			// 현재 GA 인스턴스에 적용된 실제 조준 설정을 읽는다.
+			const FSkillAimConfig* Config = AimProperty->ContainerPtrToValuePtr<FSkillAimConfig>(Ability);
+
+			if (!TestNotNull(TEXT("실제 BP 조준 설정 조회"), Config))
+			{
+				return false;
+			}
+
+			// 기존 SkillAim의 강화 단계별 수치 계산을 재사용한다.
+			if (!TestTrue(TEXT("실제 BP 강화 단계별 조준 수치 평가"), SkillAim::TryEvaluate(*Config, Rank, AimValues)))
+			{
+				return false;
+			}
 		}
 
 		// 기존 Task와 동일하게 캐릭터 발 위치를 기준으로 한다.
@@ -352,14 +526,29 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 	const int32 ExpectedProjectiles = bShouldFire ? 5 : 0;
 
 	TestEqual(TEXT("GAS 커밋 횟수"), CommitCount, ExpectedExecutions);
-	TestEqual(TEXT("실제 화염탄 실행 횟수"), Ability->ExecutionCount, ExpectedExecutions);
+
+	// 테스트 전용 GA에서만 ExecuteSkill 호출 횟수를 검사한다.
+	if (TestAbility)
+	{
+		TestEqual(TEXT("실제 화염탄 실행 횟수"), TestAbility->ExecutionCount, ExpectedExecutions);
+	}
 	TestEqual(TEXT("생성된 화염탄 수"), Projectiles->GetActiveProjectileCount(), ExpectedProjectiles);
 	TestFalse(TEXT("시전 종료 확인"), Ability->IsActive());
 	TestFalse(TEXT("조준 상태 해제"), Ability->IsAiming());
 	TestEqual(TEXT("화염탄 쿨다운 태그 적용"), ASC->HasMatchingGameplayTag(CooldownTag), bShouldFire);
 
-	AddInfo(FString::Printf(TEXT("[FireRound] Case=%s | Commit=%d | Execute=%d | Spawned=%d"),
-		*Parameters, CommitCount, Ability->ExecutionCount, Projectiles->GetActiveProjectileCount()));
+	if (TestAbility)
+	{
+		// 기존 테스트의 실행 로그 형식을 유지한다.
+		AddInfo(FString::Printf(TEXT("[FireRound] Case=%s | Commit=%d | Execute=%d | Spawned=%d"),
+			*Parameters, CommitCount, TestAbility->ExecutionCount, Projectiles->GetActiveProjectileCount()));
+	}
+	else
+	{
+		// 실제 BP에서는 강화 단계와 발사 결과를 기록한다.
+		AddInfo(FString::Printf(TEXT("[FireRound Asset] Case=%s | Rank=%d | Commit=%d | Spawned=%d"),
+			*Parameters, Rank, CommitCount, Projectiles->GetActiveProjectileCount()));
+	}
 
 	// 취소 및 실패 테스트는 여기서 검증을 종료한다.
 	if (!bShouldFire)
@@ -371,6 +560,12 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 	const float RemainingCooldown = Ability->GetCooldownTimeRemaining(ASC->AbilityActorInfo.Get());
 
 	TestTrue(TEXT("화염탄 쿨다운 적용 확인"), RemainingCooldown > 0.0f);
+
+	// 실제 화염탄 BP에 설정된 초기 쿨다운을 검사한다.
+	if (bUseAsset)
+	{
+		TestTrue(TEXT("실제 화염탄 BP 쿨다운 4초"), FMath::IsNearlyEqual(RemainingCooldown, 4.0f, 0.01f));
+	}
 
 	// 적이 없는 환경에서 실제 투사체 수명을 검증한다.
 	if (Parameters == TEXT("Volley"))
@@ -391,7 +586,9 @@ bool FFireRoundTest::RunTest(const FString& Parameters)
 	// 원거리 테스트 대상인 400cm 지점까지 도달할 수 있다.
 	Projectiles->Tick(0.30f);
 
-	const float ExpectedHealth = bNear ? 40.0f : 80.0f;
+	// 실제 에셋 테스트는 강화 단계별 기대 체력을 사용한다.
+	// 기존 테스트는 1단계 검증 기준을 유지한다.
+	const float ExpectedHealth = RankCase ? RankCase->ExpectedHealth : (bNear ? 40.0f : 80.0f);
 
 	const int32 ExpectedRemaining = bNear ? 2 : 4;
 
