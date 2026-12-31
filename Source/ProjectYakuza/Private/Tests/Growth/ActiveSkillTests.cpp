@@ -45,7 +45,19 @@ void FAugmentActiveActivationTest::GetTests(TArray<FString>& OutBeautifiedNames,
         TEXT("AimInvalidHandle"),
         TEXT("AimStaleHandle"),
         TEXT("AimForeignHandle"),
-        TEXT("AimInvalidConfig")
+        TEXT("AimInvalidConfig"),
+
+        // 실제 장착 슬롯을 통한 조준 입력 처리 검증
+        TEXT("InputStart"),
+        TEXT("InputToggle"),
+        TEXT("InputConfirm"),
+        TEXT("InputDuplicate"),
+        TEXT("InputCancel"),
+        TEXT("InputEmpty"),
+        TEXT("InputInvalid"),
+        TEXT("InputOtherSlot"),
+        TEXT("InputSelecting"),
+        TEXT("InputReactivation")
     };
 
     for (const TCHAR* CaseName : Cases)
@@ -161,9 +173,7 @@ bool FAugmentActiveActivationTest::RunTest(const FString& Parameters)
     // 실제 ASC에 등록된 AbilitySpec을 조회한다.
     FGameplayAbilitySpec* Spec = ASC->FindAbilitySpecFromHandle(Handle);
 
-    if (!TestNotNull(
-        TEXT("등록된 AbilitySpec 확인"),
-        Spec))
+    if (!TestNotNull(TEXT("등록된 AbilitySpec 확인"), Spec))
     {
         return false;
     }
@@ -179,6 +189,95 @@ bool FAugmentActiveActivationTest::RunTest(const FString& Parameters)
 
     // GA 지급만으로 스킬이 자동 실행되지 않아야 한다.
     TestEqual(TEXT("발동 전 실행 횟수"), TestAbility->ActivationCount, 0);
+
+    // 슬롯 입력 테스트는 기존에 지급한 액티브 증강과
+    // 실제 무작위 배정 결과를 그대로 재사용한다.
+    if (Parameters.StartsWith(TEXT("Input")))
+    {
+        UGA_ActiveSkillTest* OtherAbility = nullptr;
+        int32 OtherSlotIndex = INDEX_NONE;
+
+        // 다른 슬롯 입력 검증에서만 두 번째 스킬을 지급한다.
+        if (Parameters == TEXT("InputOtherSlot"))
+        {
+            const FName OtherId(TEXT("TestActiveSecondary"));
+
+            FAugmentRow OtherRow = Row;
+
+            // 동일 GA 클래스 중복 지급 제한을 준수한다.
+            OtherRow.AbilityClass = UGA_ActiveSkillSecondaryTest::StaticClass();
+
+            Growth->AugmentTable->AddRow(OtherId, OtherRow);
+
+            // 실제 레벨업 이후 새로운 증강 선택 상황을 재현한다.
+            Growth->PendingChoices = 1;
+
+            Growth->CurrentOffers =
+            {
+                OtherId,
+                FName(TEXT("TestCandidateD")),
+                FName(TEXT("TestCandidateE"))
+            };
+
+            if (!TestTrue(TEXT("두 번째 액티브 증강 획득"), Growth->TrySelectAugment(OtherId)))
+            {
+                return false;
+            }
+
+            // 두 번째 스킬이 배정된 실제 슬롯을 조회한다.
+            OtherSlotIndex = Growth->FindActiveSlot(OtherId);
+
+            if (!TestTrue(TEXT("서로 다른 슬롯 배정"), Growth->ActiveSlots.IsValidIndex(OtherSlotIndex)
+                && OtherSlotIndex != SlotIndex))
+            {
+                return false;
+            }
+
+            const FGameplayAbilitySpecHandle OtherHandle = Growth->GrantedAbilities.FindRef(OtherId);
+
+            FGameplayAbilitySpec* OtherSpec = ASC->FindAbilitySpecFromHandle(OtherHandle);
+
+            if (!TestNotNull(TEXT("두 번째 AbilitySpec 조회"), OtherSpec))
+            {
+                return false;
+            }
+
+            OtherAbility = Cast<UGA_ActiveSkillTest>(OtherSpec->GetPrimaryInstance());
+
+            if (!TestNotNull(TEXT("두 번째 GA 인스턴스 조회"), OtherAbility))
+            {
+                return false;
+            }
+        }
+
+        // 증강을 선택하는 도중 액티브 스킬 입력이
+        // 처리되지 않는지 검증한다.
+        if (Parameters == TEXT("InputSelecting"))
+        {
+            Growth->bSelectingAugment = true;
+
+            Growth->HandleActiveSkillInput(SlotIndex);
+
+            Growth->bSelectingAugment = false;
+
+            TestEqual(TEXT("증강 선택 중 신규 발동 차단"), TestAbility->ActivationCount, 0);
+
+            TestFalse(TEXT("증강 선택 중 GA 비활성 유지"), TestAbility->IsActive());
+        }
+
+        // 기존 friend 테스트에서만 private 선택 상태를 변경한다.
+        // 헬퍼는 전달받은 콜백을 통해 선택 상태를 재현한다.
+        const auto SetSelecting = [Growth](bool bSelecting)
+        {
+            Growth->bSelectingAugment = bSelecting;
+        };
+
+        // 기존 테스트 환경과 실제 지급된 GA를 전달한다.
+        const bool bPassed = AugmentTest::RunActiveSkillInputTest(*this, Parameters, Context, TestAbility, SlotIndex,
+            OtherAbility, OtherSlotIndex, SetSelecting);
+
+        return bPassed && !HasAnyErrors();
+    }
 
     // 발동 전 성장 시스템 상태를 저장한다.
     const TArray<FName> OriginalSlots = Growth->ActiveSlots;

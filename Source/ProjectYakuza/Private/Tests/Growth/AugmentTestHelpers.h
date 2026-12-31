@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "CoreMinimal.h"
+#include "GA_ActiveSkillTest.h"
 #include "Growth/AugmentTypes.h"
 #include "Misc/AutomationTest.h"
 
@@ -38,6 +39,15 @@ namespace AugmentTest
         bool Initialize();
         void Cleanup();
     };
+
+    /**
+     * 기존 액티브 증강 테스트에서 지급한 GA와 슬롯을 사용하여
+     * 실제 성장 시스템의 조준 입력 처리 경로를 검증한다.
+     */
+    bool RunActiveSkillInputTest(FAutomationTestBase& Test, const FString& Parameters, FPassiveTestContext& Context,
+        UGA_ActiveSkillTest* TestAbility, int32 SlotIndex, UGA_ActiveSkillTest* OtherAbility, int32 OtherSlotIndex,
+        TFunctionRef<void(bool)> SetSelecting);
+
 #endif // WITH_EDITOR
 }
 

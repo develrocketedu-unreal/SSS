@@ -14,6 +14,7 @@
 class UDataTable;
 class UCurveTable;
 class UAbilitySystemComponent;
+class UGA_ActiveSkill;
 
 // 경험치 획득 후 현재 경험치와 다음 레벨 요구 경험치를 전달한다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnXPChanged, int32, CurrentXP, int32, RequiredXP);
@@ -156,6 +157,31 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Growth|Active")
 	bool TryActivateActiveSlot(int32 SlotIndex);
+
+	/**
+	 * 액티브 스킬 슬롯 입력을 처리한다.
+	 *
+	 * 조준 중인 스킬이 없으면 기존 슬롯 발동을 요청한다.
+	 * 동일 슬롯을 다시 입력하면 현재 조준을 취소한다.
+	 * 다른 슬롯의 입력은 현재 조준을 유지한다.
+	 */
+	void HandleActiveSkillInput(int32 SlotIndex);
+
+	/**
+	 * 현재 조준 중인 액티브 스킬의 확정을 요청한다.
+	 *
+	 * 실제 커서 위치 검증 및 비용 처리는
+	 * 기존 GameplayAbility와 AbilityTask에 위임한다.
+	 */
+	void ConfirmActiveSkillAim();
+
+	/**
+	 * 현재 조준 중인 액티브 스킬을 취소한다.
+	 *
+	 * 동일 슬롯 재입력 및 향후 UI 전환 등의
+	 * 외부 취소 처리에서 재사용한다.
+	 */
+	void CancelActiveSkillAim();
 
 	/**
 	 * 현재 보유 중인 무기 개조 증강의 최종 계산 결과를 반환한다.
@@ -370,6 +396,17 @@ private:
 	 * @return 선택된 슬롯 인덱스. 빈 슬롯이 없으면 INDEX_NONE
 	 */
 	int32 PickEmptyActiveSlot(FRandomStream& Random) const;
+
+	/**
+	 * 현재 장착된 액티브 스킬 중 조준 중인 인스턴스를 조회한다.
+	 *
+	 * 기존 슬롯 정보와 GAS AbilitySpec 핸들을 재사용한다.
+	 * 별도의 조준 상태나 Ability 인스턴스를 중복 저장하지 않는다.
+	 *
+	 * @param OutSlotIndex 현재 조준 중인 슬롯 인덱스
+	 * @return 조준 중인 액티브 스킬 인스턴스 또는 nullptr
+	 */
+	UGA_ActiveSkill* FindAimingSkill(int32& OutSlotIndex) const;
 
 	/**
 	* 대체 보상 후보로 사용할 수 있는지 검사한다.

@@ -98,6 +98,27 @@ void AProjectYakuzaPlayerController::SetupInputComponent()
 		ActiveSkillBindingHandles.Add(BindingHandle);
 	}
 
+	// 조준 확정 액션이 설정된 경우에만 바인딩한다.
+	// 에셋 설정 전에도 기존 이동 및 QWER 입력은 유지한다.
+	if (IsValid(SkillConfirmAction))
+	{
+		if (SkillConfirmAction->ValueType == EInputActionValueType::Boolean)
+		{
+			// 좌클릭을 누르는 순간 한 번만 확정을 요청한다.
+			// 버튼 유지에 의한 연속 발동을 방지한다.
+			const uint32 ConfirmBindingHandle = EnhancedInput->BindAction(SkillConfirmAction, ETriggerEvent::Started,
+				this, &AProjectYakuzaPlayerController::OnSkillConfirmPressed).GetHandle();
+
+			// 기존 QWER 바인딩 해제 구조를 함께 사용한다.
+			ActiveSkillBindingHandles.Add(ConfirmBindingHandle);
+		}
+		else
+		{
+			UE_LOG(LogProjectYakuza, Warning, TEXT("Skill confirm action must be Boolean: %s"),
+				*GetNameSafe(SkillConfirmAction));
+		}
+	}
+
 	if (!InputSubsystem->HasMappingContext(DefaultMappingContext))
 	{
 		InputSubsystem->AddMappingContext(DefaultMappingContext, 0);
@@ -148,9 +169,31 @@ void AProjectYakuzaPlayerController::OnActiveSkillPressed(int32 SlotIndex)
 		return;
 	}
 
-	// 장착 스킬 조회 및 실제 GAS 발동은
+	// 조준 상태에 따른 신규 발동 및 동일 슬롯 취소 처리는
 	// GrowthComponent에 위임한다.
-	Growth->TryActivateActiveSlot(SlotIndex);
+	Growth->HandleActiveSkillInput(SlotIndex);
+}
+
+void AProjectYakuzaPlayerController::OnSkillConfirmPressed()
+{
+	// 현재 컨트롤러가 조작하는 캐릭터를 조회한다.
+	APawn* ControlledPawn = GetPawn();
+
+	if (!IsValid(ControlledPawn))
+	{
+		return;
+	}
+
+	// 기존 플레이어 캐릭터의 성장 컴포넌트를 재사용한다.
+	UGrowthComponent* Growth = ControlledPawn->FindComponentByClass<UGrowthComponent>();
+
+	if (!IsValid(Growth))
+	{
+		return;
+	}
+
+	// 조준 상태 및 스킬 실행 여부는 성장 시스템에서 판단한다.
+	Growth->ConfirmActiveSkillAim();
 }
 
 void AProjectYakuzaPlayerController::Move(const FInputActionValue& Value)

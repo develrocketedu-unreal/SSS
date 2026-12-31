@@ -141,3 +141,18 @@ protected:
 		LastExecutedAim = AimResult;
 	}
 };
+
+/**
+ * 서로 다른 액티브 슬롯 간 입력을 검증하기 위한
+ * 두 번째 테스트용 GameplayAbility.
+ *
+ * 기존 테스트 GA의 실행 및 조준 검증 기능을 그대로 상속한다.
+ *
+ * 성장 시스템에서 동일한 AbilityClass의 중복 지급을
+ * 차단하므로 별도의 클래스 식별자가 필요하다.
+ */
+UCLASS(Transient, NotBlueprintable)
+class UGA_ActiveSkillSecondaryTest : public UGA_ActiveSkillTest
+{
+	GENERATED_BODY()
+};
