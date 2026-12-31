@@ -46,12 +46,19 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
 	TObjectPtr<UInputAction> SkillRAction;
 
-	// 입력 컴포넌트 재설정 및 종료 시
-	// 기존 액티브 스킬 바인딩을 제거하기 위한 핸들이다.
-	TArray<uint32, TInlineAllocator<4>> ActiveSkillBindingHandles;
+	// 현재 조준 중인 액티브 스킬의 확정 입력.
+	// 기존 기본 공격 및 이동 액션과 독립적으로 설정한다.
+	UPROPERTY(EditDefaultsOnly, Category = "Input|Active Skills")
+	TObjectPtr<UInputAction> SkillConfirmAction;
+
+	// QWER 4개와 조준 확정 입력 1개의 바인딩을 보관한다.
+	TArray<uint32, TInlineAllocator<5>> ActiveSkillBindingHandles;
 
 	// 입력된 슬롯 인덱스를 성장 시스템에 전달한다.
 	void OnActiveSkillPressed(int32 SlotIndex);
+
+	// 좌클릭 입력을 현재 조준 중인 스킬에 전달한다.
+	void OnSkillConfirmPressed();
 
 	// move input functions
 	void OnMoveStarted();

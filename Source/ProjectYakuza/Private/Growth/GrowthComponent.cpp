@@ -15,6 +15,7 @@
 #include "AbilitySystem/ProjectGameplayTags.h"
 #include "Kismet/GameplayStatics.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
+#include "AbilitySystem/Abilities/GA_ActiveSkill.h"
 #include "GameplayEffect.h"
 #include "GameFramework/Actor.h"
 #include "Templates/UnrealTemplate.h"
@@ -485,6 +486,143 @@ bool UGrowthComponent::TryActivateActiveSlot(int32 SlotIndex)
 		*AugmentId.ToString(),SlotIndex,CurrentRank,bActivated ? TEXT("True") : TEXT("False"));
 
 	return bActivated;
+}
+
+UGA_ActiveSkill* UGrowthComponent::FindAimingSkill(int32& OutSlotIndex) const
+{
+	// 조회 실패 시 이전 슬롯 인덱스가 남지 않도록 초기화한다.
+	OutSlotIndex = INDEX_NONE;
+
+	// 기존 액티브 스킬 지급 및 발동에 사용하는 ASC를 재사용한다.
+	UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GetOwner());
+
+	if (!IsValid(ASC))
+	{
+		return nullptr;
+	}
+
+	// 현재 장착된 QWER 슬롯만 조회한다.
+	// 전체 GameplayAbility 목록을 순회하지 않는다.
+	for (int32 SlotIndex = 0; SlotIndex < ActiveSlots.Num(); ++SlotIndex)
+	{
+		const FName AugmentId = GetActiveSlot(SlotIndex);
+
+		// 장착된 스킬이 없는 슬롯은 건너뛴다.
+		if (AugmentId.IsNone())
+		{
+			continue;
+		}
+
+		// 증강 획득 시 저장한 기존 GAS 핸들을 조회한다.
+		const FGameplayAbilitySpecHandle* Handle = GrantedAbilities.Find(AugmentId);
+
+		if (!Handle || !Handle->IsValid())
+		{
+			continue;
+		}
+
+		// 실제 ASC에 등록된 AbilitySpec을 확인한다.
+		const FGameplayAbilitySpec* Spec = ASC->FindAbilitySpecFromHandle(*Handle);
+
+		// 실행 중인 성장 시스템 소유 스킬만 조회한다.
+		if (!Spec || !Spec->IsActive() || Spec->SourceObject.Get() != this || Spec->PendingRemove || Spec->RemoveAfterActivation)
+		{
+			continue;
+		}
+
+		// 클래스 기본 객체가 아닌 실제 실행 인스턴스를 사용한다.
+		UGA_ActiveSkill* ActiveSkill = Cast<UGA_ActiveSkill>(Spec->GetPrimaryInstance());
+
+		// 현재 조준 Task를 실행 중인 스킬만 반환한다.
+		if (!IsValid(ActiveSkill) || !ActiveSkill->IsAiming())
+		{
+			continue;
+		}
+
+		OutSlotIndex = SlotIndex;
+
+		return ActiveSkill;
+	}
+
+	return nullptr;
+}
+
+void UGrowthComponent::HandleActiveSkillInput(int32 SlotIndex)
+{
+	// 잘못된 슬롯 인덱스는 처리하지 않는다.
+	if (!ActiveSlots.IsValidIndex(SlotIndex))
+	{
+		return;
+	}
+
+	// 증강 선택 및 게임 일시정지 중에는
+	// 액티브 스킬 입력을 처리하지 않는다.
+	if (bSelectingAugment || UGameplayStatics::IsGamePaused(this))
+	{
+		return;
+	}
+
+	int32 AimingSlotIndex = INDEX_NONE;
+
+	UGA_ActiveSkill* AimingSkill = FindAimingSkill(AimingSlotIndex);
+
+	if (IsValid(AimingSkill))
+	{
+		// 현재 조준 중인 슬롯을 다시 입력하면 취소한다.
+		if (AimingSlotIndex == SlotIndex)
+		{
+			AimingSkill->CancelAim();
+		}
+
+		// 다른 슬롯이 입력되더라도 기존 조준을 유지한다.
+		// 동시에 여러 조준 Task가 실행되는 것을 방지한다.
+		return;
+	}
+
+	// 조준 중인 스킬이 없으면 기존 발동 경로를 재사용한다.
+	// 장착 여부, 사망, 기절, 강화 단계 및 GAS 검사는
+	// TryActivateActiveSlot에서 처리한다.
+	TryActivateActiveSlot(SlotIndex);
+}
+
+void UGrowthComponent::ConfirmActiveSkillAim()
+{
+	// 증강 선택창과 일시정지 상태에서 발생한
+	// 마우스 입력으로 스킬이 발동되지 않도록 한다.
+	if (bSelectingAugment || UGameplayStatics::IsGamePaused(this))
+	{
+		return;
+	}
+
+	int32 AimingSlotIndex = INDEX_NONE;
+
+	UGA_ActiveSkill* AimingSkill = FindAimingSkill(AimingSlotIndex);
+
+	// 조준 중인 스킬이 없다면 아무 동작도 수행하지 않는다.
+	if (!IsValid(AimingSkill))
+	{
+		return;
+	}
+
+	// 실제 클릭 위치의 재계산과 발동 가능 여부 검사는
+	// 기존 GA 및 조준 Task에 위임한다.
+	AimingSkill->ConfirmAim();
+}
+
+void UGrowthComponent::CancelActiveSkillAim()
+{
+	int32 AimingSlotIndex = INDEX_NONE;
+
+	UGA_ActiveSkill* AimingSkill = FindAimingSkill(AimingSlotIndex);
+
+	if (!IsValid(AimingSkill))
+	{
+		return;
+	}
+
+	// 기존 GA의 취소 절차를 통해
+	// 조준 Task와 캐시를 함께 정리한다.
+	AimingSkill->CancelAim();
 }
 
 int32 UGrowthComponent::PickEmptyActiveSlot(FRandomStream& Random) const
