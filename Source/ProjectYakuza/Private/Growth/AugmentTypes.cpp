@@ -156,13 +156,33 @@ EDataValidationResult FAugmentRow::IsDataValid(FDataValidationContext& Context) 
 		}
 	}
 
-	//GAS 연동 검증
-	//액티브 증강은 GameAbility 필요
-	if (Kind == EAugmentKind::Active && !AbilityClass)
+	// 액티브 증강의 GameplayAbility 설정을 검증한다.
+	// 일반 추첨과 히든 진화로 획득하는 액티브에 동일한 규칙을 적용한다.
+	if (Kind == EAugmentKind::Active)
 	{
-		Context.AddError(FText::FromString(TEXT("AbilityClass: 액티브 증강에는 GameplayAbility가 필요합니다.")));
+		// 액티브 스킬은 플레이어의 ASC에 지급할 Ability가 필요하다.
+		if (!AbilityClass)
+		{
+			Context.AddError(FText::FromString(TEXT("AbilityClass: 액티브 증강에는 GameplayAbility가 필요합니다.")));
 
-		bIsValid = false;
+			bIsValid = false;
+		}
+		// 추상 클래스는 실제 스킬로 지급할 수 없으므로 차단한다.
+		else if (AbilityClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			Context.AddError(FText::FromString(TEXT("AbilityClass: 액티브 증강에 추상 GameplayAbility를 지정할 수 없습니다.")));
+
+			bIsValid = false;
+		}
+
+		// 액티브 스킬의 피해, 상태 이상, 쿨다운은 GA 내부에서 처리한다.
+		// 증강 획득 시 별도의 GE가 함께 적용되는 모호한 설정을 차단한다.
+		if (EffectClass)
+		{
+			Context.AddError(FText::FromString(TEXT("Active: 액티브 증강에는 EffectClass를 직접 지정할 수 없습니다.")));
+
+			bIsValid = false;
+		}
 	}
 
 	// 패시브 증강의 적용 방식과 GAS 설정을 검증한다.
