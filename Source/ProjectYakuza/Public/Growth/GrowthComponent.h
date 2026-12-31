@@ -33,6 +33,9 @@ public:
 	// Sets default values for this component's properties
 	UGrowthComponent();
 
+	// 부여된 핸들만 복사한다. 슬롯이나 어빌리티 맵은 외부에서 수정할 수 없다.
+	FGameplayAbilitySpecHandle GetEquippedSkillHandle(int32 Index, int32& OutRank) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Growth")
 	void AddXP(int32 Amount);
 
@@ -178,6 +181,7 @@ private:
 	// 증강 추첨 무결성 테스트.
 	// 실제 데이터테이블 및 플레이어 상태 설정을 허용
 	friend class FAugmentUniqueCandidatesTest;
+	friend class FVerifyCombatHUD;
 
 	// 증강 후보 부족 예외 테스트.
 	// 테스트 전용 데이터테이블 설정을 허용

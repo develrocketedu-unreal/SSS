@@ -1,0 +1,4 @@
+﻿# HUD-Video-06 실제 PIE 녹화
+2026-12-30 Codex, 검증. AGENTS.md 및 2026-12-30_hud-motion-05_codex.md 참고. feature/combat-hud 9e25920, main 978ba9f, UE 5.9, MCP 미등록. UVCS 리비전 미확인, BP 변경 없음.
+SteelVitalsTests.cpp에 CaptureVitalsHUD와 RecordVitalsHUD 동시 지정 시에만 동작하는 Slate 게임 뷰포트 연속 기록 추가. TestLevel D3D11 오프스크린 PIE에서 잠금, 스킬 표시, R 개방, 카드 선택, 복귀 확인. 스킬과 무기 개조 등 예시 입력, 실제 성장 컴포넌트 선택 확정. 82개 통과, 자동화 경고 40줄 및 시작 오류 14줄 별도. Saved/Logs/CombatHudMovie.log 참고.
+실시간 202프레임을 시간에 맞춰 반복해 16.625초 무음 MP4 2개 인코딩. 두 영상 모두 532프레임 전체 디코딩 성공. Saved/SSS-PIE-HUD.mp4 원본 여백 추가, SSS-PIE-Zoom.mp4 영역 확대. 원본 프레임 임시 파일 정리. 평균 캡처 12.2fps로 모든 원화 프레임을 검증하지 않음. 복구는 이번 테스트의 녹화 분기만 제거. 커밋, 체크인, 푸시 없음.

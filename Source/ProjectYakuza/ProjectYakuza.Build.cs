@@ -46,9 +46,6 @@ public class ProjectYakuza : ModuleRules
 			PrivateDependencyModuleNames.Add("UnrealEd");
 		}
 
-		// 패키지에서도 체력바 원본을 UFS로 읽는다.
-		RuntimeDependencies.Add("$(ProjectDir)/Content/UI/Vitals/Frame.png", StagedFileType.UFS);
-
 		// Uncomment if you are using Slate UI
 		// PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 

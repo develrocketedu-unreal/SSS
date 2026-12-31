@@ -19,7 +19,7 @@
 namespace XPOrbTest
 {
     /**
-     * 실제 성장 테스트 캐릭터를 이용해 플레이어를 생성한다.
+     * 실제 플레이어 캐릭터를 이용해 플레이어를 생성한다.
      * 테스트용 PlayerState를 연결하여 플레이어 판정 조건을 구성한다.
      */
     static AProjectYakuzaCharacter* SpawnPlayer(UWorld* World,const FVector& Location)
@@ -29,10 +29,10 @@ namespace XPOrbTest
             return nullptr;
         }
 
-        // 기존 성장 테스트 캐릭터의 Blueprint 클래스를 불러온다.
+        // 중복 Growth가 있는 테스트 자식 대신 실제 플레이어 BP의 구성을 검증한다.
         // GrowthComponent 및 LevelTable 설정을 그대로 사용한다.
         UClass* PlayerClass = LoadClass<AProjectYakuzaCharacter>(nullptr,
-    TEXT("/Game/Game/Gameplay/Growth/Tests/BP_GrowthCharacter.BP_GrowthCharacter_C"));
+    TEXT("/Game/Game/Characters/BP_WraithCharacter.BP_WraithCharacter_C"));
 
         if (!PlayerClass)
         {

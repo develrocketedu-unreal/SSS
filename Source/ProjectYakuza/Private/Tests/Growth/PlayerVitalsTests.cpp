@@ -2,7 +2,12 @@
 
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+// 액티브 스킬 통합 전후의 공용 테스트 도우미 위치를 모두 지원한다.
+#if __has_include("Tests/Growth/Shared/GrowthTestHelpers.h")
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
+#else
 #include "GrowthTestHelpers.h"
+#endif
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"

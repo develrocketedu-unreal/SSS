@@ -1,12 +1,12 @@
 ﻿#include "Growth/UI/PlayerVitalsWidget.h"
 
+#include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
 #include "Growth/GrowthComponent.h"
-#include "Engine/Texture2D.h"
-#include "ImageUtils.h"
-#include "Framework/Application/SlateApplication.h"
-#include "Fonts/FontMeasure.h"
-#include "Rendering/DrawElements.h"
-#include "Styling/CoreStyle.h"
+#include "TimerManager.h"
+#include "Engine/World.h"
+#include "Abilities/GameplayAbility.h"
+#include "GameplayEffect.h"
 
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemGlobals.h"
@@ -16,12 +16,10 @@
 
 void UPlayerVitalsWidget::NativeConstruct()
 {
-	// HUD가 클릭을 가로채지 않도록 한다. 프레임은 인스턴스당 한 번 읽는다.
-    SetVisibility(ESlateVisibility::HitTestInvisible);
-    ForceVolatile(true);
-    if (!Frame)
-        Frame=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/Vitals/Frame.png"));
-    Super::NativeConstruct();
+	// HUD가 클릭을 가로채지 않도록 한다. 기존 경험치 위젯은 그대로 둔다.
+	SetVisibility(ESlateVisibility::HitTestInvisible);
+
+	Super::NativeConstruct();
 
 	// 위젯이 재생성되더라도 기존 이벤트가 중복 등록되지 않도록 정리한다.
 	UnbindPlayer();
@@ -36,7 +34,6 @@ void UPlayerVitalsWidget::NativeConstruct()
 	}
 
 	BoundController = Controller;
-
 	// 리스폰이나 캐릭터 교체가 발생하면 새 플레이어에 다시 연결한다.
 	PawnChangedHandle =
 	    Controller->GetOnNewPawnNotifier().AddUObject(this, &UPlayerVitalsWidget::HandlePawnChanged);
@@ -50,6 +47,7 @@ void UPlayerVitalsWidget::BindAttributes(APawn* Pawn)
 {
 	// 이전 플레이어의 체력 변경 이벤트부터 해제한다.
 	UnbindAttributes();
+
 
 	if (!IsValid(Pawn))
 	{
@@ -83,6 +81,29 @@ void UPlayerVitalsWidget::BindAttributes(APawn* Pawn)
 	}
 
 	BoundASC = ASC;
+	GrowthSource = Pawn->FindComponentByClass<UGrowthComponent>();
+	if (UGrowthComponent* Growth = GrowthSource.Get())
+	{
+		Growth->OnChoicesChanged.AddUniqueDynamic(this, &ThisClass::HandleChoicesChanged);
+		// 실제 Commit 결과만 읽는다. 입력 시도나 조준 시작으로 쿨다운을 만들지 않는다.
+		CommitHandle = ASC->AbilityCommittedCallbacks.AddWeakLambda(this,
+			[this](UGameplayAbility* Ability)
+			{
+				const auto* Tags = IsValid(Ability) ? Ability->GetCooldownTags() : nullptr;
+				if (Tags && !Tags->IsEmpty()) RefreshSkills();
+			});
+
+		// 쿨다운 효과를 중간에 지워도 다음 숫자 경계까지 기다리지 않는다.
+		RemovalHandle = ASC->OnAnyGameplayEffectRemovedDelegate().AddWeakLambda(this,
+			[this](const FActiveGameplayEffect& Effect)
+			{
+				if (CooldownTimer.IsValid() && !Effect.Spec.DynamicGrantedTags.IsEmpty())
+				{
+					RefreshSkills();
+				}
+			});
+	}
+	RefreshSkills();
 
 	// 피격 및 회복으로 인한 현재 체력 변경을 감지한다.
 	HealthChangedHandle = ASC->GetGameplayAttributeValueChangeDelegate(HealthAttribute)
@@ -137,8 +158,17 @@ void UPlayerVitalsWidget::RefreshVitals(bool bInitialSync)
 
 #endif // WITH_DEV_AUTOMATION_TESTS
 
-	// 실제 체력바와 애니메이션 처리는 Blueprint에서 수행한다.
-	PresentVitals(DisplayHealth, MaxHealth, bInitialSync);
+	// Pawn 교체 중에는 감추고 정상적인 체력을 동기화한 후에만 복원한다.
+	if (GetVisibility() == ESlateVisibility::Collapsed)
+	{
+		SetVisibility(ESlateVisibility::HitTestInvisible);
+	}
+	if (HealthFill && HealthValue)
+	{
+		HealthFill->SetPercent(HealthRatio);
+		HealthValue->SetText(FText::Format(NSLOCTEXT("PlayerVitals", "HP", "{0} / {1}"),
+			FText::AsNumber(FMath::CeilToInt(DisplayHealth)), FText::AsNumber(FMath::CeilToInt(MaxHealth))));
+	}
 	OnVitalsChanged(DisplayHealth, MaxHealth, HealthRatio, bInitialSync);
 }
 
@@ -158,6 +188,25 @@ void UPlayerVitalsWidget::HandlePawnChanged(APawn* NewPawn)
 
 void UPlayerVitalsWidget::UnbindAttributes()
 {
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(CooldownTimer);
+	}
+	if (UGrowthComponent* Growth = GrowthSource.Get())
+	{
+		Growth->OnChoicesChanged.RemoveDynamic(this, &ThisClass::HandleChoicesChanged);
+	}
+	GrowthSource.Reset();
+	if (CommitHandle.IsValid() && BoundASC.IsValid())
+	{
+		BoundASC->AbilityCommittedCallbacks.Remove(CommitHandle);
+	}
+	CommitHandle.Reset();
+	if (RemovalHandle.IsValid() && BoundASC.IsValid())
+	{
+		BoundASC->OnAnyGameplayEffectRemovedDelegate().Remove(RemovalHandle);
+	}
+	RemovalHandle.Reset();
 	if (UAbilitySystemComponent* ASC = BoundASC.Get())
 	{
 		// 이 위젯이 등록한 현재 체력 이벤트만 제거한다.
@@ -183,6 +232,7 @@ void UPlayerVitalsWidget::UnbindAttributes()
 
 void UPlayerVitalsWidget::UnbindPlayer()
 {
+
 	// 현재 연결된 GAS 이벤트를 해제한다.
 	UnbindAttributes();
 
@@ -210,79 +260,65 @@ void UPlayerVitalsWidget::NativeDestruct()
 
 void UPlayerVitalsWidget::ClearVitals()
 {
-    HP=Cap=OldRatio=0;
+	SetVisibility(ESlateVisibility::Collapsed);
+	if (HealthFill && HealthValue)
+	{
+		HealthFill->SetPercent(0.f);
+		HealthValue->SetText(FText::GetEmpty());
+	}
+	RefreshSkills();
 }
 
-void UPlayerVitalsWidget::PresentVitals(float Current,float Maximum,bool bFirst)
+void UPlayerVitalsWidget::HandleChoicesChanged(int32 Pending)
 {
-    // 최초 동기화와 최대 체력 변경은 피해로 연출하지 않는다.
-    if (Maximum<=0) { ClearVitals(); return; }
-    const float Next=FMath::Clamp(Current,0.f,Maximum);
-    if (!bFirst && Next==HP && Maximum==Cap) return;
-    OldRatio=(!bFirst && Cap==Maximum) ? HP/Cap : Next/Maximum;
-    HP=Next;
-    Cap=Maximum;
-    ChangedAt=FPlatformTime::Seconds();
+	RefreshSkills();
 }
 
-int32 UPlayerVitalsWidget::NativePaint(const FPaintArgs& Args,const FGeometry& G,const FSlateRect& Clip,
- FSlateWindowElementList& Out,int32 Layer,const FWidgetStyle& Style,bool Enabled) const
+void UPlayerVitalsWidget::SetSlotState(UTextBlock* Label, bool bEquipped, int32 Seconds)
 {
-    Layer=Super::NativePaint(Args,G,Clip,Out,Layer,Style,Enabled);
-    if (Cap<=0 || !Frame) return Layer;
-    const FVector2D Size=G.GetLocalSize();
-    const float S=FMath::Min(Size.X/1920.,Size.Y/1080.)*.245f;
-    if (S<=0) return Layer;
-    // 2172x724 원본의 투명 여백은 UV로 잘라낸다. 실제 프레임 높이는 200px.
-    auto Geo=[&](float X,float Y,float W,float H){
-        return G.ToPaintGeometry(FVector2f(W*S,H*S),FSlateLayoutTransform(
-            FVector2f(Size.X*.043f+X*S,Size.Y*.95f-(200-Y)*S)));
-    };
-    auto Rect=[&](float X,float Y,float W,float H,FLinearColor Color){
-        if(W>0) FSlateDrawElement::MakeBox(Out,++Layer,Geo(X,Y,W,H),
-            FCoreStyle::Get().GetBrush("WhiteBrush"),ESlateDrawEffect::None,Color);
-    };
-    // 수치가 바뀌는 즉시 본 게이지를 갱신하고 차이만 짧게 표시한다.
-    const float Ratio=HP/Cap;
-    const float Age=FPlatformTime::Seconds()-ChangedAt;
-    const float T=FMath::Clamp(1.f-Age/.35f,0.f,1.f);
-    const float W=1724;
-    Rect(89,56,233,91,FLinearColor(.009f,.014f,.023f));
-    Rect(354,55,1739,94,FLinearColor(.004f,.006f,.009f));
-    Rect(361,56,W*Ratio,91,FLinearColor(.64f,.012f,.015f));
-    Rect(361,56,W*Ratio,31,FLinearColor(1,.045f,.04f));
-    if(OldRatio>Ratio)
-        Rect(361+W*Ratio,56,W*(OldRatio-Ratio)*T,91,FLinearColor(1,.36f,.06f));
-    else if(T>0)
-        Rect(361+W*OldRatio,56,W*(Ratio-OldRatio),91,FLinearColor(.08f,1,.32f,T));
+	if (!Label) return;
+	const FText State = !bEquipped ? LockedText : Seconds > 0 ? FText::AsNumber(Seconds) : ReadyText;
+	if (!Label->GetText().EqualTo(State))
+	{
+		Label->SetText(State);
+	}
+}
 
-    // 저체력 경고는 프레임 끝만 밝히고 게이지 너비는 고정한다.
-    FSlateBrush Brush;
-    Brush.SetResourceObject(Frame);
-    Brush.DrawAs=ESlateBrushDrawType::Image;
-    Brush.SetUVRegion(FBox2f(FVector2f(0,262.f/724),FVector2f(1,462.f/724)));
-    FSlateDrawElement::MakeBox(Out,++Layer,Geo(0,0,2172,200),&Brush);
-    if(Ratio<=.25f){
-        FLinearColor Light(1,.012f,.01f,.7f+.3f*FMath::Sin(float(FPlatformTime::Seconds()*6.)));
-        Rect(33,63,20,76,Light);
-        Rect(2118,63,20,76,Light);
-    }
-    int32 Level=1;
-    if(const APawn* P=GetOwningPlayerPawn())
-        if(const auto* Growth=P->FindComponentByClass<UGrowthComponent>()) Level=Growth->GetLevel();
-    // 숫자는 프레임과 독립적으로 가운데 정렬한다.
-    auto Label=[&](FString Text,float Center,float Limit){
-        auto Font=FCoreStyle::GetDefaultFontStyle("Bold",FMath::Max(1,FMath::RoundToInt(62*S)));
-        Font.OutlineSettings.OutlineSize=FMath::Max(1,FMath::RoundToInt(7*S));
-        auto Measure=FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
-        FVector2D Ext=Measure->Measure(Text,Font);
-        if(Ext.X>Limit*S){
-            Font.Size=FMath::Max(1,FMath::FloorToInt(Font.Size*Limit*S/Ext.X));
-            Ext=Measure->Measure(Text,Font);
-        }
-        FSlateDrawElement::MakeText(Out,++Layer,Geo(Center-Ext.X/(2*S),101-Ext.Y/(2*S),Ext.X/S,Ext.Y/S),Text,Font);
-    };
-    Label(FString::Printf(TEXT("LV.%d"),Level),205,208);
-    Label(FString::Printf(TEXT("%d / %d"),FMath::CeilToInt(HP),FMath::CeilToInt(Cap)),1223,1600);
-    return Layer;
+void UPlayerVitalsWidget::RefreshSkills()
+{
+	UWorld* World = GetWorld();
+	if (World) World->GetTimerManager().ClearTimer(CooldownTimer);
+
+	UAbilitySystemComponent* ASC = BoundASC.Get();
+	const UGrowthComponent* Growth = GrowthSource.Get();
+	UTextBlock* Labels[] = {SlotState0, SlotState1, SlotState2, SlotState3};
+	float NextUpdate = MAX_flt;
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Labels); ++Index)
+	{
+		int32 Rank = 0;
+		const auto Handle = Growth ? Growth->GetEquippedSkillHandle(Index, Rank) : FGameplayAbilitySpecHandle();
+		const auto* Spec = ASC && Handle.IsValid() ? ASC->FindAbilitySpecFromHandle(Handle) : nullptr;
+		// 활성화 경로와 동일하게 소유자, 강화 단계, 제거 상태를 검증한다.
+		if (!Spec || !IsValid(Spec->Ability) || Spec->SourceObject.Get() != Growth ||
+			Spec->PendingRemove || Spec->RemoveAfterActivation || Rank <= 0 || Spec->Level != Rank)
+		{
+			SetSlotState(Labels[Index], false, 0);
+			continue;
+		}
+		// 캐릭터별 인스턴스에 설정된 태그를 읽는다. 인스턴스가 없을 때만 기본값을 쓴다.
+		const UGameplayAbility* Ability = Spec->GetPrimaryInstance();
+		if (!IsValid(Ability)) Ability = Spec->Ability.Get();
+		float Remaining = Ability && ASC->AbilityActorInfo.IsValid()
+			? Ability->GetCooldownTimeRemaining(ASC->AbilityActorInfo.Get()) : 0.f;
+		if (!FMath::IsFinite(Remaining) || Remaining < 0.f) Remaining = 0.f;
+		const int32 Seconds = FMath::CeilToInt(Remaining);
+		SetSlotState(Labels[Index], Ability != nullptr, Seconds);
+		// 표시할 정수가 바뀌는 가장 가까운 시점만 예약한다. 대기 상태에서는 타이머가 없다.
+		if (Seconds > 0) NextUpdate = FMath::Min(NextUpdate, Remaining - (Seconds - 1));
+	}
+	if (World && NextUpdate < MAX_flt)
+	{
+		World->GetTimerManager().SetTimer(CooldownTimer, this, &ThisClass::RefreshSkills,
+			FMath::Max(NextUpdate, .02f), false);
+	}
 }

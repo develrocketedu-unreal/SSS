@@ -4,7 +4,11 @@
 #include "Blueprint/UserWidget.h"
 #include "PlayerVitalsWidget.generated.h"
 
+class UGrowthComponent;
 class APlayerController;
+
+class UProgressBar;
+class UTextBlock;
 class APawn;
 class UAbilitySystemComponent;
 
@@ -45,21 +49,47 @@ protected:
 	UFUNCTION(BlueprintImplementableEvent, Category = "Vitals")
 	void OnVitalsUnavailable();
 
-// 기존 블루프린트 이벤트와 별개로 네이티브 표시 계층에도 같은 값을 전달한다.
-    void PresentVitals(float Current, float Maximum, bool bFirst);
-    void ClearVitals();
-    virtual int32 NativePaint(const FPaintArgs&, const FGeometry&, const FSlateRect&,
-        FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UTexture2D> Frame;
-    float HP=0, Cap=0, OldRatio=0;
-    double ChangedAt=0;
-
 private:
+	// 배치, 폰트, 키 표시 및 색상은 WBP의 Designer에서 관리한다.
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UProgressBar> HealthFill;
+
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UTextBlock> HealthValue;
+
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UTextBlock> SlotState0;
+
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UTextBlock> SlotState1;
+
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UTextBlock> SlotState2;
+
+	UPROPERTY(meta=(BindWidget))
+	TObjectPtr<UTextBlock> SlotState3;
+
+	UPROPERTY(EditDefaultsOnly, Category="HUD")
+	FText LockedText = NSLOCTEXT("PlayerVitals", "Locked", "LOCK");
+
+	UPROPERTY(EditDefaultsOnly, Category="HUD")
+	FText ReadyText = NSLOCTEXT("PlayerVitals", "Ready", "READY");
+
+	void ClearVitals();
+	void RefreshSkills();
+	void SetSlotState(UTextBlock* Label, bool bEquipped, int32 Seconds);
+	UFUNCTION()
+	void HandleChoicesChanged(int32 Pending);
+
+	TWeakObjectPtr<UGrowthComponent> GrowthSource;
+	FTimerHandle CooldownTimer;
+	FDelegateHandle CommitHandle;
+	FDelegateHandle RemovalHandle;
 #if WITH_DEV_AUTOMATION_TESTS
-    friend class FSteelVitalsGASTest;
+	friend class FVerifyCombatHUD;
+	friend class FSteelVitalsGASTest;
     friend class FCheckPlayerVitalsPIE;
+    friend class FCaptureVitalsViewport;
 #endif
 	// 현재 위젯과 연결된 플레이어 컨트롤러.
 	TWeakObjectPtr<APlayerController> BoundController;
