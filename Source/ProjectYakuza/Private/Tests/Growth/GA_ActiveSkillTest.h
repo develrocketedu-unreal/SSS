@@ -1,7 +1,7 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbility.h"
+#include "AbilitySystem/Abilities/GA_ActiveSkill.h"
 #include "GA_ActiveSkillTest.generated.h"
 
 /**
@@ -13,18 +13,48 @@
  * 게임 콘텐츠에는 사용하지 않는다.
  */
 UCLASS(Transient, NotBlueprintable)
-class UGA_ActiveSkillTest : public UGameplayAbility
+class UGA_ActiveSkillTest : public UGA_ActiveSkill
 {
 	GENERATED_BODY()
 
 public:
 	UGA_ActiveSkillTest()
 	{
-		// ASC마다 독립적인 Ability 인스턴스를 사용한다.
-		InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
+		// 실제 액티브 스킬의 인스턴스 정책과
+		// 상태 태그 설정은 공통 부모 클래스에서 상속한다.
 
-		// 테스트 월드의 Authority Actor에서 실행할 수 있도록 설정한다.
+		// 테스트 환경에는 로컬 플레이어 컨트롤러가 없으므로
+		// Authority Actor에서도 실행할 수 있도록 변경한다.
 		NetExecutionPolicy = EGameplayAbilityNetExecutionPolicy::ServerOnly;
+	}
+
+	/**
+	 * 테스트 인스턴스의 조준 설정을 변경한다.
+	 *
+	 * 실제 게임의 Ability 기본값 및 에셋에는 영향을 주지 않는다.
+	 */
+	void SetTestAimConfig(const FSkillAimConfig& Config)
+	{
+		AimConfig = Config;
+	}
+
+	/**
+	 * 공통 부모 클래스의 조준 사용 여부를 검증한다.
+	 */
+	bool TestUsesAim() const
+	{
+		return UsesAim();
+	}
+
+	/**
+	 * 실제 공통 부모 클래스의 조준 평가 함수를 호출한다.
+	 *
+	 * 테스트 코드에서 별도의 수치 계산을 구현하지 않는다.
+	 */
+	bool EvaluateTestAim(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+		FSkillAimValues& OutValues) const
+	{
+		return TryEvaluateAimValues(Handle, ActorInfo, OutValues);
 	}
 
 	// 실제 ActivateAbility 호출 횟수

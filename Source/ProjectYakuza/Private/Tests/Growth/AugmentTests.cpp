@@ -2343,7 +2343,16 @@ void FAugmentActiveActivationTest::GetTests(TArray<FString>& OutBeautifiedNames,
         TEXT("RankMismatch"),
         TEXT("Dead"),
         TEXT("Stunned"),
-        TEXT("Selecting")
+        TEXT("Selecting"),
+
+        // 액티브 스킬 공통 부모 클래스 및 조준 수치 연동 검증
+        TEXT("AimEvaluate"),
+        TEXT("AimUpgraded"),
+        TEXT("AimNone"),
+        TEXT("AimInvalidHandle"),
+        TEXT("AimStaleHandle"),
+        TEXT("AimForeignHandle"),
+        TEXT("AimInvalidConfig")
     };
 
     for (const TCHAR* CaseName : Cases)
@@ -2484,6 +2493,280 @@ bool FAugmentActiveActivationTest::RunTest(const FString& Parameters)
     const int32 OriginalSlotSeed = Growth->SlotRandom.GetCurrentSeed();
 
     const int32 OriginalAugmentSeed = Growth->AugmentRandom.GetCurrentSeed();
+
+    // 공통 부모 클래스의 조준 수치 검증에 필요한
+    // 임시 CurveTable과 설정을 준비한다.
+    if (Parameters.StartsWith(TEXT("Aim")))
+    {
+        // 기존 테스트에서 초기화한 실제 ASC의 ActorInfo를 사용한다.
+        const FGameplayAbilityActorInfo* ActorInfo = ASC->AbilityActorInfo.Get();
+
+        if (!TestNotNull(TEXT("GAS ActorInfo 확인"), ActorInfo))
+        {
+            return false;
+        }
+
+        // 테스트 종료 시 자동으로 참조가 해제되는 임시 CurveTable
+        TStrongObjectPtr<UCurveTable> AimTable(NewObject<UCurveTable>());
+
+        if (!TestNotNull(TEXT("조준 CurveTable 생성"), AimTable.Get()))
+        {
+            return false;
+        }
+
+        const FName RangeName(TEXT("TestActiveRange"));
+        const FName AngleName(TEXT("TestActiveAngle"));
+
+        // 강화 단계별 최대 사거리
+        {
+            FRichCurve& Curve = AimTable->AddRichCurve(RangeName);
+
+            Curve.AddKey(1.0f, 800.0f);
+            Curve.AddKey(2.0f, 900.0f);
+            Curve.AddKey(3.0f, 1000.0f);
+        }
+
+        // 강화 단계별 전체 확산각
+        {
+            FRichCurve& Curve = AimTable->AddRichCurve(AngleName);
+
+            Curve.AddKey(1.0f, 40.0f);
+            Curve.AddKey(2.0f, 50.0f);
+            Curve.AddKey(3.0f, 60.0f);
+        }
+
+        FSkillAimConfig Config;
+
+        Config.Shape = ESkillAimShape::Cone;
+        Config.Origin = ESkillAimOrigin::Caster;
+
+        Config.Range = FScalableFloat(1.0f);
+        Config.Range.Curve.CurveTable = AimTable.Get();
+        Config.Range.Curve.RowName = RangeName;
+
+        Config.Angle = FScalableFloat(1.0f);
+        Config.Angle.Curve.CurveTable = AimTable.Get();
+        Config.Angle.Curve.RowName = AngleName;
+
+        // ASC에서 지급한 실제 Ability 인스턴스에만 설정한다.
+        TestAbility->SetTestAimConfig(Config);
+
+        FSkillAimValues Result;
+
+        // 실패 시 기존 출력값 보존 여부를 검사하기 위한 초기값
+        Result.Range = 1234.0f;
+        Result.Angle = 77.0f;
+
+        // 최초 획득한 액티브 스킬의 1단계 조준 수치 검증
+        if (Parameters == TEXT("AimEvaluate"))
+        {
+            TestTrue(TEXT("조준 사용 여부"), TestAbility->TestUsesAim());
+
+            if (!TestTrue(TEXT("1단계 조준 수치 평가"), TestAbility->EvaluateTestAim(Handle, ActorInfo, Result)))
+            {
+                return false;
+            }
+
+            TestEqual(TEXT("1단계 사거리"), Result.Range, 800.0f);
+
+            TestEqual(TEXT("1단계 확산각"), Result.Angle, 40.0f);
+
+            TestTrue(TEXT("부채꼴 형태 유지"), Result.Shape == ESkillAimShape::Cone);
+
+            TestTrue(TEXT("시전자 기준 유지"), Result.Origin == ESkillAimOrigin::Caster);
+
+            AddInfo(FString::Printf(TEXT("[ActiveAim] Rank=1 | Range=%.1f | Angle=%.1f"),
+                Result.Range, Result.Angle));
+
+            return !HasAnyErrors();
+        }
+
+        // 실제 증강 중복 선택을 통한 조준 수치 갱신 검증
+        if (Parameters == TEXT("AimUpgraded"))
+        {
+            const float ExpectedRanges[] = {800.0f, 900.0f, 1000.0f};
+
+            const float ExpectedAngles[] = {40.0f, 50.0f, 60.0f};
+
+            for (int32 Rank = 1; Rank <= 3; ++Rank)
+            {
+                // 최초 1단계는 기존 테스트 준비 과정에서 지급되었다.
+                if (Rank > 1)
+                {
+                    PrepareSelection();
+
+                    if (!TestTrue(TEXT("액티브 증강 중복 강화"), Growth->TrySelectAugment(Id)))
+                    {
+                        return false;
+                    }
+                }
+
+                // 강화 이후 기존 핸들이 유지되는지 확인한다.
+                TestTrue(TEXT("기존 Ability 핸들 유지"), Growth->GrantedAbilities.FindRef(Id) == Handle);
+
+                // 강화 과정에서 Spec 배열이 변경될 수 있으므로 다시 조회한다.
+                const FGameplayAbilitySpec* CurrentSpec = ASC->FindAbilitySpecFromHandle(Handle);
+
+                if (!TestNotNull(TEXT("강화 이후 AbilitySpec 확인"), CurrentSpec))
+                {
+                    return false;
+                }
+
+                TestEqual(TEXT("AbilitySpec 강화 단계"), CurrentSpec->Level, Rank);
+
+                if (!TestTrue(TEXT("기존 GA 인스턴스 유지"), CurrentSpec->GetPrimaryInstance() == TestAbility))
+                {
+                    return false;
+                }
+
+                // 변경된 Spec Level을 이용하여 조준 수치를 다시 평가한다.
+                if (!TestTrue(TEXT("강화 단계별 조준 평가"), TestAbility->EvaluateTestAim(Handle, ActorInfo, Result)))
+                {
+                    return false;
+                }
+
+                TestEqual(TEXT("강화 단계별 사거리"), Result.Range, ExpectedRanges[Rank - 1]);
+
+                TestEqual(TEXT("강화 단계별 확산각"), Result.Angle, ExpectedAngles[Rank - 1]);
+
+                AddInfo(FString::Printf(TEXT("[ActiveAim] Rank=%d | Range=%.1f | Angle=%.1f"),
+                    Rank, Result.Range, Result.Angle));
+            }
+
+            // 강화 이후 동일 Ability가 추가 지급되지 않아야 한다.
+            TestEqual(TEXT("GA 중복 지급 방지"), ASC->GetActivatableAbilities().Num(), 1);
+
+            return !HasAnyErrors();
+        }
+
+        // 조준 설정이 없는 즉시 시전 스킬 검증
+        if (Parameters == TEXT("AimNone"))
+        {
+            Config.Shape = ESkillAimShape::None;
+
+            TestAbility->SetTestAimConfig(Config);
+
+            TestFalse(TEXT("조준 미사용 확인"), TestAbility->TestUsesAim());
+
+            TestFalse(TEXT("불필요한 조준 수치 평가 차단"), TestAbility->EvaluateTestAim(Handle, ActorInfo, Result));
+
+            TestEqual(TEXT("기존 사거리 보존"), Result.Range, 1234.0f);
+
+            return !HasAnyErrors();
+        }
+
+        // 잘못된 GAS 입력값에 대한 방어 처리 검증
+        if (Parameters == TEXT("AimInvalidHandle"))
+        {
+            const FGameplayAbilitySpecHandle InvalidHandle;
+
+            TestFalse(TEXT("유효하지 않은 핸들 차단"), TestAbility->EvaluateTestAim(InvalidHandle, ActorInfo, Result));
+
+            TestFalse(TEXT("ActorInfo 누락 차단"), TestAbility->EvaluateTestAim(Handle, nullptr, Result));
+
+            TestEqual(TEXT("기존 사거리 보존"), Result.Range, 1234.0f);
+
+            TestEqual(TEXT("기존 확산각 보존"), Result.Angle, 77.0f);
+
+            return !HasAnyErrors();
+        }
+
+        // 실제로 지급한 뒤 제거한 Ability의 핸들 검증
+        if (Parameters == TEXT("AimStaleHandle"))
+        {
+            // 기존 테스트 인스턴스는 유지하고
+            // 제거할 별도의 AbilitySpec을 지급한다.
+            FGameplayAbilitySpec TempSpec(UGA_ActiveSkillTest::StaticClass(), 3);
+
+            const FGameplayAbilitySpecHandle StaleHandle = ASC->GiveAbility(TempSpec);
+
+            if (!TestTrue(TEXT("임시 Ability 지급"), StaleHandle.IsValid()))
+            {
+                return false;
+            }
+
+            // ASC에서 해당 Ability를 제거한다.
+            ASC->ClearAbility(StaleHandle);
+
+            TestNull(TEXT("제거된 AbilitySpec 확인"), ASC->FindAbilitySpecFromHandle(StaleHandle));
+
+            // 핸들 식별값은 존재하지만 실제 Spec은 없는 상태
+            TestTrue(TEXT("기존 핸들 식별값 유지"), StaleHandle.IsValid());
+
+            TestFalse(TEXT("제거된 Ability 핸들 평가 차단"),
+                TestAbility->EvaluateTestAim(StaleHandle, ActorInfo, Result));
+
+            TestEqual(TEXT("잘못된 1단계 사거리 적용 방지"), Result.Range, 1234.0f);
+
+            return !HasAnyErrors();
+        }
+
+        // 다른 Ability 인스턴스의 강화 단계 사용 방지
+        if (Parameters == TEXT("AimForeignHandle"))
+        {
+            // 동일 클래스라도 별도로 지급된 Spec은
+            // 독립적인 Ability 인스턴스를 가진다.
+            FGameplayAbilitySpec ForeignSpec(UGA_ActiveSkillTest::StaticClass(), 3);
+
+            const FGameplayAbilitySpecHandle ForeignHandle = ASC->GiveAbility(ForeignSpec);
+
+            if (!TestTrue(TEXT("별도 Ability 지급"), ForeignHandle.IsValid()))
+            {
+                return false;
+            }
+
+            TestTrue(TEXT("서로 다른 Ability 핸들"), ForeignHandle != Handle);
+
+            const FGameplayAbilitySpec* OtherSpec = ASC->FindAbilitySpecFromHandle(ForeignHandle);
+
+            if (!TestNotNull(TEXT("별도 AbilitySpec 확인"), OtherSpec))
+            {
+                return false;
+            }
+
+            TestTrue(TEXT("독립적인 Ability 인스턴스"),
+                OtherSpec->GetPrimaryInstance() != nullptr && OtherSpec->GetPrimaryInstance() != TestAbility);
+
+            TestFalse(TEXT("다른 Ability 핸들 사용 차단"),
+                TestAbility->EvaluateTestAim(ForeignHandle, ActorInfo, Result));
+
+            TestEqual(TEXT("다른 스킬의 사거리 적용 방지"), Result.Range, 1234.0f);
+
+            return !HasAnyErrors();
+        }
+
+        // 정상적인 GA를 지급했더라도
+        // 잘못된 조준 설정은 사용할 수 없어야 한다.
+        if (Parameters == TEXT("AimInvalidConfig"))
+        {
+            // 허용 가능한 최대 확산각을 초과한다.
+            Config.Angle = FScalableFloat(361.0f);
+
+            TestAbility->SetTestAimConfig(Config);
+
+            TestFalse(TEXT("잘못된 확산각 차단"), TestAbility->EvaluateTestAim(Handle, ActorInfo, Result));
+
+            TestEqual(TEXT("평가 실패 시 기존 사거리 보존"), Result.Range, 1234.0f);
+
+            TestEqual(TEXT("평가 실패 시 기존 확산각 보존"), Result.Angle, 77.0f);
+
+            // 정상 설정으로 복구하면 다시 계산할 수 있어야 한다.
+            Config.Angle = FScalableFloat(60.0f);
+
+            TestAbility->SetTestAimConfig(Config);
+
+            TestTrue(TEXT("정상 설정 복구 이후 평가 성공"), TestAbility->EvaluateTestAim(Handle, ActorInfo, Result));
+
+            TestEqual(TEXT("복구 후 정상 확산각"), Result.Angle, 60.0f);
+
+            return !HasAnyErrors();
+        }
+
+        // 등록되지 않은 조준 테스트가 전달된 경우 명시적으로 실패한다.
+        AddError(FString::Printf(TEXT("Unknown active aim test: %s"), *Parameters));
+
+        return false;
+    }
 
     // 3. 장착된 액티브 스킬의 실제 발동을 검증한다.
     if (Parameters == TEXT("Activate"))
