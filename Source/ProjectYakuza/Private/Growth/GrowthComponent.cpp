@@ -1945,6 +1945,13 @@ bool UGrowthComponent::TrySelectAugment(FName AugmentId)
 	// 증강 선택권을 정확히 1회 차감
 	--PendingChoices;
 
+	// 증강 보유 상태와 선택권 처리가 모두 완료된 후
+	// 무기 개조 변경 사실을 전투 시스템에 전달한다.
+	if (bUpdatesWeaponMods)
+	{
+		OnWeaponModsChanged.Broadcast();
+	}
+
 	UE_LOG(LogTemp, Log,TEXT("[Growth] Augment selected: %s | Rank=%d | Pending=%d"),*AugmentId.ToString(),
 		NewRank,PendingChoices);
 

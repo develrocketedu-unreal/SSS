@@ -376,6 +376,29 @@ bool FWeaponMods::TryCombine(const FWeaponMods& Other)
 	return true;
 }
 
+bool FWeaponMods::TryCalculateRange(float BaseRange, float& OutRange) const
+{
+	// 기본 사거리와 개조 배율은 모두 0보다 큰 유한한 값이어야 한다.
+	if (!IsValidWeaponValue(BaseRange, EWeaponValueRule::PositiveMultiplier)
+		|| !IsValidWeaponValue(RangeMultiplier, EWeaponValueRule::PositiveMultiplier))
+	{
+		return false;
+	}
+
+	// 탄속 배율과 독립적으로 사거리 배율을 적용한다.
+	const float FinalRange = BaseRange * RangeMultiplier;
+
+	// 오버플로 및 유효하지 않은 계산 결과를 차단한다.
+	if (!IsValidWeaponValue(FinalRange, EWeaponValueRule::PositiveMultiplier))
+	{
+		return false;
+	}
+
+	// 모든 검증이 성공한 경우에만 출력값을 갱신한다.
+	OutRange = FinalRange;
+	return true;
+}
+
 bool FWeaponMods::TryApplyToProjectile(const FProjectileSpawnParams& BaseParams, FProjectileSpawnParams& OutParams) const
 {
 	// 기존 무기 개조 수치 검증 규칙을 재사용한다.
@@ -422,18 +445,13 @@ bool FWeaponMods::TryApplyToProjectile(const FProjectileSpawnParams& BaseParams,
 		return false;
 	}
 
-	// 개조 적용 전 기본 투사체의 최대 이동 거리를 계산한다.
+	// 기본 투사체의 최대 이동 거리를 계산한다.
 	const float BaseRange = BaseParams.Speed * BaseParams.LifeTime;
 
-	if (!IsPositiveValue(BaseRange))
-	{
-		return false;
-	}
+	// 대상 탐색과 조준 표시에서도 사용하는 공통 사거리 계산을 적용한다.
+	float FinalRange = 0.0f;
 
-	// 탄속 배율과 독립적으로 사거리 배율을 적용한다.
-	const float FinalRange = BaseRange * RangeMultiplier;
-
-	if (!IsPositiveValue(FinalRange))
+	if (!TryCalculateRange(BaseRange, FinalRange))
 	{
 		return false;
 	}
