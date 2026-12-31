@@ -1,6 +1,6 @@
 ﻿#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
-#include "AugmentTestHelpers.h"
+#include "Tests/Growth/Shared/AugmentTestHelpers.h"
 #include "Misc/AutomationTest.h"
 #include "Growth/GrowthComponent.h"
 #include "Engine/DataTable.h"

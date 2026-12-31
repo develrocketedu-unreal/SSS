@@ -1,7 +1,7 @@
 ﻿#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
-#include "AugmentTestHelpers.h"
-#include "GA_ActiveSkillTest.h"
+#include "Tests/Growth/Shared/AugmentTestHelpers.h"
+#include "Tests/Growth/Shared/GA_ActiveSkillTest.h"
 
 #include "Growth/GrowthComponent.h"
 #include "AbilitySystemComponent.h"

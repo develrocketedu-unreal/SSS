@@ -5,7 +5,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include "Combat/Targeting/AimIndicator.h"
 #include "Combat/Targeting/SkillAim.h"
 

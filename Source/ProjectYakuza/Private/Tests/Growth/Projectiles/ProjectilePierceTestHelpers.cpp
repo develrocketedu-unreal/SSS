@@ -10,7 +10,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "NavMesh/RecastNavMesh.h"
 
-#include "GrowthTestHelpers.h"
+#include "Tests/Growth/Shared/GrowthTestHelpers.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/Attribute/BaseAttributeSet.h"
 #include "Components/BoxComponent.h"
