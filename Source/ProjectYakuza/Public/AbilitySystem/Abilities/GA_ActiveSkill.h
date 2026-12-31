@@ -7,6 +7,7 @@
 #include "Combat/Targeting/SkillAimTypes.h"
 #include "GA_ActiveSkill.generated.h"
 
+class AAimIndicator;
 class UAbilityTask_AimSkill;
 
 /**
@@ -121,6 +122,23 @@ private:
 	 * Task의 생명주기는 GAS가 관리한다.
 	 */
 	TWeakObjectPtr<UAbilityTask_AimSkill> AimTask;
+
+	/**
+	 * PlayerController가 소유하는 조준 표시 Actor.
+	 *
+	 * Ability는 표시 요청만 관리하므로 Actor의 수명을 소유하지 않는다.
+	 */
+	TWeakObjectPtr<AAimIndicator> AimIndicator;
+
+	// 현재 Ability가 시작한 표시 요청의 고유 식별자.
+	// 이전 스킬의 지연 이벤트가 다른 표시를 변경하지 못하게 한다.
+	FGuid AimRequestId;
+
+	// 현재 스킬의 조준 범위 표시를 시작한다.
+	void BeginAimIndicator(const FGameplayAbilityActorInfo* ActorInfo, const FSkillAimValues& AimValues);
+
+	// 현재 스킬이 시작한 표시 요청만 종료한다.
+	void EndAimIndicator();
 
 	// 범위 표시를 위해 마지막으로 계산된 조준 결과를 보관한다.
 	FSkillAimResult CachedAimResult{};
