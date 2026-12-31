@@ -13,6 +13,7 @@
 
 #include "Engine/World.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 /**
  * 조준 표시 Actor와 실제 DecalComponent의 통합 검증.
@@ -36,7 +37,17 @@ void FAimIndicatorDecalTest::GetTests(TArray<FString>& OutBeautifiedNames, TArra
 		TEXT("Reset"),
 		TEXT("Reuse"),
 		TEXT("MissingMaterial"),
-		TEXT("RequestReplacement")
+		TEXT("RequestReplacement"),
+
+		// 동적 머티리얼 생성 및 생명주기 검증
+		TEXT("MIDCreation"),
+		TEXT("MIDIsolation"),
+		TEXT("MIDUpdateReuse"),
+		TEXT("MIDRequestReuse"),
+		TEXT("MIDInvalidate"),
+		TEXT("MIDReplacement"),
+		TEXT("MIDMaterialRecovery"),
+		TEXT("MIDSkillSwitch")
 	};
 
 	// 각 컴포넌트 동작을 독립적인 테스트로 등록한다.
@@ -283,6 +294,27 @@ bool FAimIndicatorDecalTest::RunTest(const FString& Parameters)
 	EffectDecal->SetDecalMaterial(TestMaterial);
 	RangeDecal->SetDecalMaterial(TestMaterial);
 
+	// 실제 DecalComponent에 할당된 동적 머티리얼을 조회한다.
+	// Indicator 내부의 private 캐시를 직접 노출하지 않는다.
+	const auto GetMID = [](UDecalComponent* Decal) -> UMaterialInstanceDynamic*
+	{
+		return IsValid(Decal) ? Cast<UMaterialInstanceDynamic>(Decal->GetDecalMaterial()) : nullptr;
+	};
+
+	// 최초 생성한 MID와 현재 데칼에 적용된 MID가 동일한지 검증한다.
+	const auto VerifyMIDReuse = [&](const TWeakObjectPtr<UMaterialInstanceDynamic>& OriginalEffect,
+		const TWeakObjectPtr<UMaterialInstanceDynamic>& OriginalRange)
+	{
+		const bool bSameEffect = OriginalEffect.IsValid() && OriginalEffect.Get() == GetMID(EffectDecal);
+
+		const bool bSameRange = OriginalRange.IsValid() && OriginalRange.Get() == GetMID(RangeDecal);
+
+		TestTrue(TEXT("Effect MID 재사용"), bSameEffect);
+		TestTrue(TEXT("Range MID 재사용"), bSameRange);
+
+		return bSameEffect && bSameRange;
+	};
+
 	// 3. 실제 부채꼴 Decal의 최종 위치, 회전 및 크기 검증.
 	if (Parameters == TEXT("EffectTransform"))
 	{
@@ -517,6 +549,371 @@ bool FAimIndicatorDecalTest::RunTest(const FString& Parameters)
 		VerifyVisibility(false, true, false);
 
 		TestTrue(TEXT("신규 조준 요청 유지"), Indicator->IsCurrentRequest(RequestId));
+
+		return !HasAnyErrors();
+	}
+
+	// 11. 최초 유효한 조준 요청에서 MID를 생성한다.
+	if (Parameters == TEXT("MIDCreation"))
+	{
+		// 초기에는 엔진 기본 머티리얼만 할당되어 있어야 한다.
+		TestNull(TEXT("초기 Effect MID 없음"), GetMID(EffectDecal));
+		TestNull(TEXT("초기 Range MID 없음"), GetMID(RangeDecal));
+
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		UMaterialInstanceDynamic* EffectMID = GetMID(EffectDecal);
+		UMaterialInstanceDynamic* RangeMID = GetMID(RangeDecal);
+
+		if (!TestNotNull(TEXT("Effect MID 생성"), EffectMID) || !TestNotNull(TEXT("Range MID 생성"), RangeMID))
+		{
+			return false;
+		}
+
+		// 생성된 MID가 해당 데칼을 Outer로 사용하는지 확인한다.
+		TestTrue(TEXT("Effect MID 소유 관계"), EffectMID->GetOuter() == EffectDecal);
+
+		TestTrue(TEXT("Range MID 소유 관계"), RangeMID->GetOuter() == RangeDecal);
+
+		VerifyVisibility(false, true, true);
+
+		return !HasAnyErrors();
+	}
+
+	// 12. 동일한 부모 머티리얼을 사용해도 MID는 독립적으로 생성한다.
+	if (Parameters == TEXT("MIDIsolation"))
+	{
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		UMaterialInstanceDynamic* EffectMID = GetMID(EffectDecal);
+		UMaterialInstanceDynamic* RangeMID = GetMID(RangeDecal);
+
+		if (!TestNotNull(TEXT("Effect MID 확인"), EffectMID)
+			|| !TestNotNull(TEXT("Range MID 확인"), RangeMID))
+		{
+			return false;
+		}
+
+		// 두 데칼의 파라미터가 서로 덮어씌워지지 않도록 한다.
+		TestTrue(TEXT("독립적인 MID 사용"), EffectMID != RangeMID);
+
+		// 동일한 원본 머티리얼에서 생성됐는지 확인한다.
+		TestTrue(TEXT("Effect 원본 머티리얼 유지"), EffectMID->GetMaterial() == TestMaterial);
+
+		TestTrue(TEXT("Range 원본 머티리얼 유지"), RangeMID->GetMaterial() == TestMaterial);
+
+		return !HasAnyErrors();
+	}
+
+	// 13. 동일한 조준 요청에서 커서를 이동해도 MID를 재생성하지 않는다.
+	if (Parameters == TEXT("MIDUpdateReuse"))
+	{
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect(GetMID(EffectDecal));
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange(GetMID(RangeDecal));
+
+		constexpr int32 RepeatCount = 100;
+
+		int32 Completed = 0;
+
+		for (int32 Index = 0; Index < RepeatCount; ++Index)
+		{
+			// 매번 서로 다른 커서 위치를 사용한다.
+			const FVector NewCursor = Caster + FVector(300.0 + Index, 200.0, 0.0);
+
+			FSkillAimResult Result{};
+
+			// 기존 조준 수학 계산을 그대로 사용한다.
+			if (!TestTrue(TEXT("반복 조준 결과 계산"), SkillAim::TryResolveAim(CursorValues, Caster, NewCursor, Result)))
+			{
+				return false;
+			}
+
+			// BeginAim을 다시 호출하지 않고 동일한 요청을 갱신한다.
+			if (!TestTrue(TEXT("반복 커서 위치 갱신"), Indicator->UpdateAim(RequestId, Result)))
+			{
+				return false;
+			}
+
+			if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+			{
+				return false;
+			}
+
+			++Completed;
+		}
+
+		TestEqual(TEXT("커서 100회 갱신 완료"), Completed, RepeatCount);
+
+		AddInfo(FString::Printf(TEXT("[AimIndicator MID Update] Updates=%d | SameEffect=%d | SameRange=%d"),
+			Completed, OriginalEffect.Get() == GetMID(EffectDecal) ? 1 : 0, OriginalRange.Get() == GetMID(RangeDecal) ? 1 : 0));
+
+		return !HasAnyErrors();
+	}
+
+	// 14. 조준 시작과 종료를 반복해도 기존 MID를 유지한다.
+	if (Parameters == TEXT("MIDRequestReuse"))
+	{
+		constexpr int32 RepeatCount = 100;
+
+		TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect;
+		TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange;
+
+		int32 Completed = 0;
+
+		for (int32 Index = 0; Index < RepeatCount; ++Index)
+		{
+			if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+			{
+				return false;
+			}
+
+			// 최초 요청에서 생성된 MID를 기준으로 사용한다.
+			if (Index == 0)
+			{
+				OriginalEffect = GetMID(EffectDecal);
+				OriginalRange = GetMID(RangeDecal);
+			}
+
+			if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+			{
+				return false;
+			}
+
+			// 조준을 종료해도 MID는 제거되지 않아야 한다.
+			if (!TestTrue(TEXT("반복 조준 종료"), Indicator->EndAim(RequestId)))
+			{
+				return false;
+			}
+
+			VerifyVisibility(true, false, false);
+
+			if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+			{
+				return false;
+			}
+
+			++Completed;
+		}
+
+		TestEqual(TEXT("조준 100회 반복 완료"), Completed, RepeatCount);
+
+		AddInfo(FString::Printf(TEXT("[AimIndicator MID Request] Requests=%d | SameEffect=%d | SameRange=%d"),
+			Completed, OriginalEffect.Get() == GetMID(EffectDecal) ? 1 : 0, OriginalRange.Get() == GetMID(RangeDecal) ? 1 : 0));
+
+		return !HasAnyErrors();
+	}
+
+	// 15. 일시적으로 조준이 무효화되어도 MID를 유지한다.
+	if (Parameters == TEXT("MIDInvalidate"))
+	{
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect(GetMID(EffectDecal));
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange(GetMID(RangeDecal));
+
+		// 커서의 월드 위치를 일시적으로 계산할 수 없는 상황을 재현한다.
+		if (!TestTrue(TEXT("조준 무효화"), Indicator->InvalidateAim(RequestId)))
+		{
+			return false;
+		}
+
+		VerifyVisibility(true, false, false);
+
+		if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+		{
+			return false;
+		}
+
+		FSkillAimResult Result{};
+
+		if (!TestTrue(TEXT("복구 조준 결과 계산"), SkillAim::TryResolveAim(CursorValues, Caster, Cursor, Result)))
+		{
+			return false;
+		}
+
+		// 새로운 요청을 생성하지 않고 조준을 복구한다.
+		TestTrue(TEXT("기존 조준 요청 복구"), Indicator->UpdateAim(RequestId, Result));
+
+		VerifyVisibility(false, true, true);
+
+		VerifyMIDReuse(OriginalEffect, OriginalRange);
+
+		return !HasAnyErrors();
+	}
+
+	// 16. Effect 머티리얼 교체 시 해당 MID만 재생성한다.
+	if (Parameters == TEXT("MIDReplacement"))
+	{
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect(GetMID(EffectDecal));
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange(GetMID(RangeDecal));
+
+		if (!TestTrue(TEXT("기존 Effect MID 유효"), OriginalEffect.IsValid())
+			|| !TestTrue(TEXT("기존 Range MID 유효"), OriginalRange.IsValid()))
+		{
+			return false;
+		}
+
+		// 기존 MID를 부모 머티리얼로 교체하여 외부 재질 변경을 재현한다.
+		EffectDecal->SetDecalMaterial(TestMaterial);
+
+		TestNull(TEXT("기존 Effect MID 연결 해제"), GetMID(EffectDecal));
+
+		FSkillAimResult Result{};
+
+		if (!TestTrue(TEXT("재질 교체 후 조준 계산"), SkillAim::TryResolveAim(CursorValues, Caster, Cursor, Result)))
+		{
+			return false;
+		}
+
+		// 같은 요청에서도 재질이 바뀌었다면 새로운 MID가 필요하다.
+		if (!TestTrue(TEXT("재질 교체 후 조준 갱신"), Indicator->UpdateAim(RequestId, Result)))
+		{
+			return false;
+		}
+
+		UMaterialInstanceDynamic* NewEffect = GetMID(EffectDecal);
+
+		if (!TestNotNull(TEXT("Effect MID 재생성"), NewEffect))
+		{
+			return false;
+		}
+
+		TestTrue(TEXT("교체된 Effect MID 사용"), OriginalEffect.Get() != NewEffect);
+
+		TestTrue(TEXT("기존 Range MID 유지"), OriginalRange.IsValid() && OriginalRange.Get() == GetMID(RangeDecal));
+
+		VerifyVisibility(false, true, true);
+
+		return !HasAnyErrors();
+	}
+
+	// 17. 머티리얼 제거 시 해당 데칼만 숨기고 복구 시 다시 표시한다.
+	if (Parameters == TEXT("MIDMaterialRecovery"))
+	{
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect(GetMID(EffectDecal));
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange(GetMID(RangeDecal));
+
+		if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+		{
+			return false;
+		}
+
+		FSkillAimResult Result{};
+
+		if (!TestTrue(TEXT("복구 테스트 조준 계산"), SkillAim::TryResolveAim(CursorValues, Caster, Cursor, Result)))
+		{
+			return false;
+		}
+
+		// 효과 머티리얼만 제거한다.
+		EffectDecal->SetDecalMaterial(nullptr);
+
+		TestTrue(TEXT("머티리얼 미설정 상태에서도 조준 유지"),
+			Indicator->UpdateAim(RequestId, Result));
+
+		TestNull(TEXT("효과 MID 미설정"), GetMID(EffectDecal));
+
+		// 최대 사거리 표시는 계속 유지해야 한다.
+		VerifyVisibility(false, false, true);
+
+		TestTrue(TEXT("기존 조준 요청 유지"), Indicator->IsCurrentRequest(RequestId));
+
+		// 머티리얼을 다시 할당하여 표시 기능을 복구한다.
+		EffectDecal->SetDecalMaterial(TestMaterial);
+
+		TestTrue(TEXT("효과 머티리얼 복구"), Indicator->UpdateAim(RequestId, Result));
+
+		UMaterialInstanceDynamic* RestoredEffect = GetMID(EffectDecal);
+
+		TestNotNull(TEXT("효과 MID 복구"), RestoredEffect);
+
+		TestTrue(TEXT("새로운 Effect MID 생성"), RestoredEffect != nullptr && RestoredEffect != OriginalEffect.Get());
+
+		TestTrue(TEXT("Range MID 유지"), OriginalRange.IsValid() && OriginalRange.Get() == GetMID(RangeDecal));
+
+		VerifyVisibility(false, true, true);
+
+		return !HasAnyErrors();
+	}
+
+	// 18. 서로 다른 스킬과 수동 공격을 전환해도 MID를 재사용한다.
+	if (Parameters == TEXT("MIDSkillSwitch"))
+	{
+		// 커서 지정형 원형 스킬
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalEffect(GetMID(EffectDecal));
+
+		const TWeakObjectPtr<UMaterialInstanceDynamic> OriginalRange(GetMID(RangeDecal));
+
+		VerifyVisibility(false, true, true);
+
+		// 시전자 중심 부채꼴 스킬로 전환한다.
+		if (!StartAim(EAimPurpose::Skill, ConeValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		VerifyVisibility(false, true, false);
+
+		if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+		{
+			return false;
+		}
+
+		// A키 수동 공격의 원형 사거리 표시로 전환한다.
+		if (!StartAim(EAimPurpose::BasicAttack, AttackValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		VerifyVisibility(false, true, false);
+
+		if (!VerifyMIDReuse(OriginalEffect, OriginalRange))
+		{
+			return false;
+		}
+
+		// 다시 커서 지정형 스킬로 돌아온다.
+		if (!StartAim(EAimPurpose::Skill, CursorValues, Cursor, RequestId))
+		{
+			return false;
+		}
+
+		VerifyVisibility(false, true, true);
+
+		VerifyMIDReuse(OriginalEffect, OriginalRange);
 
 		return !HasAnyErrors();
 	}

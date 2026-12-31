@@ -8,6 +8,48 @@
 #include "Components/DecalComponent.h"
 #include "Components/SceneComponent.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialInstanceDynamic.h"
+
+namespace AimMaterial
+{
+	// 범위 형태 및 표시 목적
+	const FName Shape(TEXT("AimShape"));
+	const FName Role(TEXT("AimRole"));
+
+	// 데칼 투영 공간의 실제 크기
+	const FName HalfLength(TEXT("AimHalfLength"));
+	const FName HalfWidth(TEXT("AimHalfWidth"));
+	const FName ForwardOffset(TEXT("AimForwardOffset"));
+
+	// 스킬 범위 수치
+	const FName Range(TEXT("AimRange"));
+	const FName Radius(TEXT("AimRadius"));
+	const FName InnerRadius(TEXT("AimInnerRadius"));
+	const FName HalfAngleCos(TEXT("AimHalfAngleCos"));
+	const FName HalfLineWidth(TEXT("AimHalfLineWidth"));
+
+	// C++의 범위 형태를 머티리얼에서 사용하는 고정 값으로 변환한다.
+	float GetShapeValue(ESkillAimShape ShapeType)
+	{
+		switch (ShapeType)
+		{
+		case ESkillAimShape::Circle:
+			return 0.0f;
+
+		case ESkillAimShape::Ring:
+			return 1.0f;
+
+		case ESkillAimShape::Line:
+			return 2.0f;
+
+		case ESkillAimShape::Cone:
+			return 3.0f;
+
+		default:
+			return -1.0f;
+		}
+	}
+}
 
 AAimIndicator::AAimIndicator()
 {
@@ -268,6 +310,87 @@ bool AAimIndicator::TryGetAimData(FSkillAimValues& OutValues, FSkillAimResult& O
 	return true;
 }
 
+UMaterialInstanceDynamic* AAimIndicator::ResolveDecalMID(UDecalComponent* Decal, FDecalMaterialState& State)
+{
+	if (!IsValid(Decal))
+	{
+		return nullptr;
+	}
+
+	UMaterialInterface* CurrentMaterial = Decal->GetDecalMaterial();
+
+	// 머티리얼이 설정되지 않은 경우 렌더링만 생략한다.
+	if (!IsValid(CurrentMaterial))
+	{
+		State.MID.Reset();
+		State.AppliedRequestId.Invalidate();
+
+		return nullptr;
+	}
+
+	// 현재 데칼에 적용된 MID가 캐시와 일치하면 재사용한다.
+	if (State.MID.IsValid() && State.MID.Get() == CurrentMaterial)
+	{
+		return State.MID.Get();
+	}
+
+	// 최초 설정 또는 부모 머티리얼 교체 시에만 생성한다.
+	UMaterialInstanceDynamic* NewMID = Decal->CreateDynamicMaterialInstance();
+
+	// 새로운 MID에는 현재 요청의 파라미터를 다시 설정해야 한다.
+	State.AppliedRequestId.Invalidate();
+	State.MID = NewMID;
+
+	return NewMID;
+}
+
+void AAimIndicator::ApplyMaterialParameters(UMaterialInstanceDynamic* MID, const FAimDecalPlacement& Placement,
+	bool bRangeDecal) const
+{
+	if (!IsValid(MID))
+	{
+		return;
+	}
+
+	// 최대 시전 사거리는 항상 원형으로 표시한다.
+	const ESkillAimShape ShapeType = bRangeDecal ? ESkillAimShape::Circle : CachedValues.Shape;
+
+	// 표시 목적을 구분한다.
+	// 0 : 액티브 스킬 효과 범위
+	// 1 : 기본 공격 범위
+	// 2 : 최대 시전 사거리
+	const float DisplayRole = bRangeDecal ? 2.0f : (CurrentPurpose == EAimPurpose::BasicAttack ? 1.0f : 0.0f);
+
+	// 최대 사거리 데칼은 스킬 효과 반경 대신 시전 사거리를 사용한다.
+	const float Radius = bRangeDecal ? CachedValues.Range : CachedValues.Radius;
+
+	// 부채꼴 판정에 필요한 절반 각도의 코사인을 미리 계산한다.
+	const float HalfAngleCos = FMath::Cos(FMath::DegreesToRadians(CachedValues.Angle * 0.5f));
+
+	// 범위 형태 및 표시 목적
+	MID->SetScalarParameterValue(AimMaterial::Shape, AimMaterial::GetShapeValue(ShapeType));
+
+	MID->SetScalarParameterValue(AimMaterial::Role, DisplayRole);
+
+	// 기존 AimDecal에서 계산한 투영 크기를 재사용한다.
+	MID->SetScalarParameterValue(AimMaterial::HalfLength, static_cast<float>(Placement.DecalSize.Z));
+
+	MID->SetScalarParameterValue(AimMaterial::HalfWidth, static_cast<float>(Placement.DecalSize.Y));
+
+	MID->SetScalarParameterValue(AimMaterial::ForwardOffset, Placement.ForwardOffset);
+
+	// 실제 스킬 판정에 사용하는 범위 값을 전달한다.
+	MID->SetScalarParameterValue(AimMaterial::Range, CachedValues.Range);
+
+	MID->SetScalarParameterValue(AimMaterial::Radius, Radius);
+
+	MID->SetScalarParameterValue(AimMaterial::InnerRadius, bRangeDecal ? 0.0f : CachedValues.InnerRadius);
+
+	MID->SetScalarParameterValue(AimMaterial::HalfAngleCos, bRangeDecal ? -1.0f : HalfAngleCos);
+
+	MID->SetScalarParameterValue(AimMaterial::HalfLineWidth, bRangeDecal ? 0.0f : CachedValues.Width * 0.5f);
+}
+
 void AAimIndicator::ApplyDecalPlacement(UDecalComponent* Decal, const FAimDecalPlacement& Placement)
 {
 	if (!IsValid(Decal))
@@ -286,11 +409,30 @@ void AAimIndicator::ApplyDecalPlacement(UDecalComponent* Decal, const FAimDecalP
 		Decal->SetWorldTransform(DecalTransform);
 	}
 
-	// 머티리얼이 준비되지 않은 경우 기본 Decal이
-	// 화면에 의도치 않게 표시되는 것을 방지한다.
-	const bool bCanRender = IsValid(Decal->GetDecalMaterial());
+	// 효과 범위와 최대 사거리는 독립적인 MID를 사용한다.
+	const bool bRangeDecal = Decal == RangeDecal.Get();
 
-	Decal->SetVisibility(bCanRender);
+	FDecalMaterialState& MaterialState = bRangeDecal ? RangeMaterialState : EffectMaterialState;
+
+	// 기존 MID를 재사용하거나 필요한 경우에만 생성한다.
+	UMaterialInstanceDynamic* MID = ResolveDecalMID(Decal, MaterialState);
+
+	// 머티리얼 생성 실패가 조준이나 스킬 발동에 영향을 주지 않도록 한다.
+	if (!IsValid(MID))
+	{
+		Decal->SetVisibility(false);
+		return;
+	}
+
+	// 동일한 조준 요청에서는 범위 파라미터를 반복 설정하지 않는다.
+	if (MaterialState.AppliedRequestId != CurrentRequestId)
+	{
+		ApplyMaterialParameters(MID, Placement, bRangeDecal);
+
+		MaterialState.AppliedRequestId = CurrentRequestId;
+	}
+
+	Decal->SetVisibility(true);
 }
 
 void AAimIndicator::HideDecals()

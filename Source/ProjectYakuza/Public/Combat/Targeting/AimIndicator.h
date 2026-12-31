@@ -9,6 +9,7 @@
 
 class USceneComponent;
 class UDecalComponent;
+class UMaterialInstanceDynamic;
 
 struct FAimDecalPlacement;
 
@@ -107,6 +108,22 @@ public:
 	bool TryGetAimData(FSkillAimValues& OutValues, FSkillAimResult& OutResult) const;
 
 private:
+	// 데칼별 동적 머티리얼과 마지막 파라미터 적용 요청을 관리한다.
+	struct FDecalMaterialState
+	{
+		// 실제 MID의 소유권은 DecalComponent가 유지한다.
+		TWeakObjectPtr<UMaterialInstanceDynamic> MID;
+
+		// 동일한 조준 요청에서 파라미터를 반복 설정하지 않도록 한다.
+		FGuid AppliedRequestId;
+	};
+
+	// 실제 스킬 효과 범위를 표시하는 머티리얼 상태
+	FDecalMaterialState EffectMaterialState;
+
+	// 최대 시전 사거리를 표시하는 머티리얼 상태
+	FDecalMaterialState RangeMaterialState;
+
 	/**
 	 * 조준 표시 Actor의 기준 컴포넌트.
 	 *
@@ -178,7 +195,13 @@ private:
 	 * 계산된 위치, 회전 및 투영 크기를
 	 * 지정된 DecalComponent에 적용한다.
 	 */
-	static void ApplyDecalPlacement(UDecalComponent* Decal, const FAimDecalPlacement& Placement);
+	void ApplyDecalPlacement(UDecalComponent* Decal, const FAimDecalPlacement& Placement);
+
+	// 기존 MID를 재사용하거나 필요한 경우에만 새로 생성한다.
+	UMaterialInstanceDynamic* ResolveDecalMID(UDecalComponent* Decal, FDecalMaterialState& State);
+
+	// 현재 조준 요청의 범위 정보를 머티리얼에 전달한다.
+	void ApplyMaterialParameters(UMaterialInstanceDynamic* MID, const FAimDecalPlacement& Placement, bool bRangeDecal) const;
 
 	/**
 	 * 생성된 컴포넌트는 유지하면서
