@@ -11,9 +11,11 @@ class UWorld;
 class UGameplayEffect;
 class UTargetingComponent;
 class UProjectileSubsystem;
+class UGrowthComponent;
 
 struct FOnAttributeChangeData;
 struct FProjectileSpawnParams;
+struct FWeaponMods;
 
 UCLASS(Abstract, Blueprintable)
 class PROJECTYAKUZA_API UGA_BasicFire : public UGameplayAbility
@@ -64,6 +66,20 @@ protected:
 	
 private:
 	/**
+	 * 무기 개조 수치를 적용한 기본 공격의 최종 탐색 반경을 계산한다.
+	 *
+	 * 기존 탐색 반경과 투사체 최대 이동 거리에
+	 * 동일한 사거리 배율을 적용한다.
+	 *
+	 * 실제 투사체가 도달할 수 없는 적을 탐색하지 않도록
+	 * 두 거리 중 더 작은 값을 사용한다.
+	 *
+	 * 계산 실패 시 기존 출력값을 유지한다.
+	 */
+	static bool TryCalculateSearchRadius(const FWeaponMods& WeaponMods, float BaseSearchRadius,
+		float BaseTravelDistance, float& OutSearchRadius);
+
+	/**
 	 * 기본 투사체 데이터에 발사 주체의 무기 개조 수치를 적용한다.
 	 *
 	 * 성장 컴포넌트가 없거나 무기 개조 계산에 실패한 경우
@@ -82,6 +98,14 @@ private:
 	friend class FBasicFireMultiShotTest;
 	friend class FBasicFireUpgradeTest;
 	friend class FBasicFireFallbackTest;
+
+	// 기본 공격의 탐색 반경 계산 및 실패 시 출력값 보존을 검증한다.
+	friend class FBasicFireSearchRadiusTest;
+	friend class FBasicFireSearchRadiusInvalidTest;
+
+	// 실제 기본 공격 활성화 및 종료 과정에서
+	// 탐색 거리, 타이머 및 델리게이트 생명주기를 검증한다.
+	friend struct FBasicFireRangeTestContext;
 #endif
 
 	void FireAndScheduleNext();
@@ -90,15 +114,23 @@ private:
 	float GetAttackInterval() const;
 	void ScheduleNextAttack();
 	void OnAttackSpeedChanged(const FOnAttributeChangeData& ChangeData);
+	// 무기 개조 변경 시 현재 기본 공격의 탐색 반경을 다시 계산한다.
+	void OnWeaponModsChanged();
 	void StopAttackLoop();
 	
 	FTimerHandle AttackTimerHandle;
 	FDelegateHandle AttackSpeedChangedHandle;
 	
+	// 기본 공격 종료 시 무기 개조 이벤트 등록을 해제하기 위한 핸들.
+	FDelegateHandle WeaponModsChangedHandle;
+
 	TWeakObjectPtr<UAbilitySystemComponent> BoundASC;
 	TWeakObjectPtr<UWorld> AttackWorld;
 	
 	float ScheduledInterval = 0.0f;
 	
 	TWeakObjectPtr<UTargetingComponent> BoundTargeting;
+	// 이벤트를 등록한 성장 컴포넌트를 약한 참조로 보관한다.
+	// 기본 공격 종료 시 동일한 객체에서 델리게이트를 해제한다.
+	TWeakObjectPtr<UGrowthComponent> BoundGrowth;
 };

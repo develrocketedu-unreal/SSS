@@ -30,11 +30,8 @@ UGA_BasicFire::UGA_BasicFire()
 	ActivationBlockedTags.AddTag(ProjectGameplayTags::State_Stunned);
 }
 
-void UGA_BasicFire::ActivateAbility(
-	const FGameplayAbilitySpecHandle Handle, 
-	const FGameplayAbilityActorInfo* ActorInfo,
-	const FGameplayAbilityActivationInfo ActivationInfo, 
-	const FGameplayEventData* TriggerEventData)
+void UGA_BasicFire::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData)
 {
 	UAbilitySystemComponent* ASC = ActorInfo ? ActorInfo->AbilitySystemComponent.Get() : nullptr;
 	AActor* AvatarActor = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr;
@@ -64,8 +61,12 @@ void UGA_BasicFire::ActivateAbility(
 		return;
 	}
 	
+	// 무기 개조 적용 전 투사체의 최대 이동 거리를 계산한다.
 	const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
-	const float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+
+	// 성장 컴포넌트가 없거나 무기 개조 계산에 실패한 경우에도
+	// 기존 기본 공격 탐색 반경을 사용할 수 있도록 보관한다.
+	float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
 	
 	
 	if (!DamageEffectClass
@@ -93,6 +94,20 @@ void UGA_BasicFire::ActivateAbility(
 		return;
 	}
 	
+	// 플레이어가 보유한 무기 개조 증강의 최종 수치를 조회한다.
+	// 기존 발사 처리와 동일하게 GrowthComponent의 캐시를 재사용한다.
+	UGrowthComponent* Growth = AvatarActor->FindComponentByClass<UGrowthComponent>();
+
+	if (IsValid(Growth))
+	{
+		const FWeaponMods WeaponMods = Growth->GetWeaponMods();
+
+		// 사거리 증강을 반영한 최종 탐색 반경을 계산한다.
+		// 계산 실패 시 기존 SearchRadius가 유지되므로
+		// 잘못된 증강 데이터가 기본 공격 전체를 중단시키지 않는다.
+		TryCalculateSearchRadius(WeaponMods, TargetSearchRadius, MaxTravelDistance, SearchRadius);
+	}
+
 	if (!CommitAbility(Handle, ActorInfo, ActivationInfo))
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, false, true);
@@ -124,6 +139,15 @@ void UGA_BasicFire::ActivateAbility(
 		UBaseAttributeSet::GetAttackSpeedAttribute())
 		.AddUObject(this, &UGA_BasicFire::OnAttackSpeedChanged);
 	
+	// 기본 공격이 활성화된 동안 무기 개조 변경 이벤트를 수신한다.
+	// 기존 공격속도 변경 이벤트와 동일하게 핸들을 보관한다.
+	if (IsValid(Growth) && !WeaponModsChangedHandle.IsValid())
+	{
+		BoundGrowth = Growth;
+
+		WeaponModsChangedHandle = Growth->OnWeaponModsChanged.AddUObject(this, &UGA_BasicFire::OnWeaponModsChanged);
+	}
+
 	FireAndScheduleNext();
 }
 
@@ -233,6 +257,33 @@ bool UGA_BasicFire::FireProjectile()
 	// 기존 타기팅 및 기본 공격 설정을 유지하고
 	// 무기 개조 적용과 실제 투사체 생성을 위임한다.
 	return FireWithWeaponMods(ProjectileSubsystem, Params);
+}
+
+bool UGA_BasicFire::TryCalculateSearchRadius(const FWeaponMods& WeaponMods, float BaseSearchRadius,
+	float BaseTravelDistance, float& OutSearchRadius)
+{
+	// 기존 기본 공격의 탐색 반경에 사거리 배율을 적용한다.
+	float ModifiedSearchRadius = 0.0f;
+
+	if (!WeaponMods.TryCalculateRange(BaseSearchRadius, ModifiedSearchRadius))
+	{
+		return false;
+	}
+
+	// 투사체 최대 이동 거리에도 동일한 사거리 배율을 적용한다.
+	// 탄속 배율은 사거리 계산에 직접 관여하지 않는다.
+	float ModifiedTravelDistance = 0.0f;
+
+	if (!WeaponMods.TryCalculateRange(BaseTravelDistance, ModifiedTravelDistance))
+	{
+		return false;
+	}
+
+	// 투사체가 도달할 수 있는 범위 안에서만 적을 탐색한다.
+	// 두 계산이 모두 성공한 경우에만 출력값을 갱신한다.
+	OutSearchRadius = FMath::Min(ModifiedSearchRadius, ModifiedTravelDistance);
+
+	return true;
 }
 
 bool UGA_BasicFire::FireWithWeaponMods(UProjectileSubsystem* ProjectileSubsystem, const FProjectileSpawnParams& Params)
@@ -484,8 +535,55 @@ void UGA_BasicFire::OnAttackSpeedChanged(const FOnAttributeChangeData& ChangeDat
 		FMath::Max(NewRemainingTime, 0.001f));
 }
 
+void UGA_BasicFire::OnWeaponModsChanged()
+{
+	// 기본 공격이 종료된 이후에는 갱신을 처리하지 않는다.
+	if (!IsActive())
+	{
+		return;
+	}
+
+	UGrowthComponent* Growth = BoundGrowth.Get();
+	UTargetingComponent* Targeting = BoundTargeting.Get();
+
+	// 캐릭터 제거 또는 컴포넌트 해제 상황을 방어한다.
+	if (!IsValid(Growth) || !IsValid(Targeting))
+	{
+		return;
+	}
+
+	// 증강 적용이 완료된 최신 무기 개조 캐시를 조회한다.
+	const FWeaponMods WeaponMods = Growth->GetWeaponMods();
+
+	// 기본 공격 활성화 시점과 동일한 사거리 계산을 사용한다.
+	const float MaxTravelDistance = ProjectileSpeed * ProjectileLifeTime;
+
+	// 개조 계산 실패 시 기존 기본 공격의 탐색 반경을 사용한다.
+	float SearchRadius = FMath::Min(TargetSearchRadius, MaxTravelDistance);
+
+	TryCalculateSearchRadius(WeaponMods, TargetSearchRadius,
+		MaxTravelDistance, SearchRadius);
+
+	// 공격을 재시작하지 않고 현재 탐색 반경만 갱신한다.
+	Targeting->UpdateSearchRadius(SearchRadius);
+}
+
 void UGA_BasicFire::StopAttackLoop()
 {
+	// 기본 공격 종료 이후 무기 개조 이벤트가 전달되지 않도록
+	// 등록했던 성장 컴포넌트에서 델리게이트를 해제한다.
+	if (UGrowthComponent* Growth = BoundGrowth.Get())
+	{
+		if (WeaponModsChangedHandle.IsValid())
+		{
+			Growth->OnWeaponModsChanged.Remove(WeaponModsChangedHandle);
+		}
+	}
+
+	// 컴포넌트가 먼저 제거된 경우에도 핸들과 참조는 초기화한다.
+	WeaponModsChangedHandle.Reset();
+	BoundGrowth.Reset();
+
 	if (UTargetingComponent* Targeting = BoundTargeting.Get())
 	{
 		Targeting->StopTargeting();

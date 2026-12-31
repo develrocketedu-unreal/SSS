@@ -73,6 +73,38 @@ void UTargetingComponent::StopTargeting()
 	ProjectileRadius = 0.0f;
 }
 
+bool UTargetingComponent::UpdateSearchRadius(float InSearchRadius)
+{
+	// 타기팅이 종료된 상태에서는 탐색 반경을 변경하지 않는다.
+	if (!bTargetingActive)
+	{
+		return false;
+	}
+
+	// 비정상적인 탐색 반경이 기존 설정을 덮어쓰지 않도록 한다.
+	if (!FMath::IsFinite(InSearchRadius)
+		|| InSearchRadius <= 0.0f)
+	{
+		return false;
+	}
+
+	// 사거리와 무관한 증강 획득 시 불필요한 적 탐색을 방지한다.
+	if (SearchRadius == InSearchRadius)
+	{
+		return true;
+	}
+
+	// 기존 타기팅 상태와 탐색 타이머를 유지하면서
+	// 변경된 탐색 반경만 적용한다.
+	SearchRadius = InSearchRadius;
+
+	// 기존 GAS 및 Mass 적 탐색 로직을 재사용한다.
+	// 사거리 감소로 기존 대상이 범위를 벗어난 경우도 처리한다.
+	RefreshTarget();
+
+	return true;
+}
+
 AEnemyCharacter* UTargetingComponent::GetCurrentTarget() const
 {
 	FVector Point;

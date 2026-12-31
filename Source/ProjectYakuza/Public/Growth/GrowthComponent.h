@@ -25,6 +25,10 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLevelUp, int32, OldLevel, int32,
 // 사용 가능한 증강 선택권 수가 변경되었음을 알린다.
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnChoicesChanged, int32, PendingChoices);
 
+// 무기 개조 증강이 적용되어 최종 개조 캐시가 갱신되었음을 알린다.
+// 실제 수치는 이벤트 수신자가 기존 GetWeaponMods()로 조회한다.
+DECLARE_MULTICAST_DELEGATE(FOnWeaponModsChanged);
+
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class PROJECTYAKUZA_API UGrowthComponent : public UActorComponent
 {
@@ -228,6 +232,9 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "Growth")
 	FOnChoicesChanged OnChoicesChanged;
+
+	// 무기 개조 캐시 변경 시 기본 공격 등의 전투 시스템에 전달한다.
+	FOnWeaponModsChanged OnWeaponModsChanged;
 
 private:
 #if !UE_BUILD_SHIPPING && !UE_BUILD_TEST

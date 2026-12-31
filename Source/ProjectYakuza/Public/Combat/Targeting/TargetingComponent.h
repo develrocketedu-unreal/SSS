@@ -20,6 +20,16 @@ public:
 	bool StartTargeting(float InSearchRadius, float InProjectileRadius, bool bInRequireClearShot);
 	void StopTargeting();
 
+	/**
+	 * 현재 타기팅을 유지하면서 적 탐색 반경만 갱신한다.
+	 *
+	 * 탐색 반경이 변경된 경우 기존 대상 선정 규칙을 사용하여
+	 * 현재 대상과 주변 적을 다시 평가한다.
+	 *
+	 * 기존 탐색 타이머와 공격 주기는 유지한다.
+	 */
+	bool UpdateSearchRadius(float InSearchRadius);
+
 	UFUNCTION(BlueprintPure, Category = "Targeting")
 	AEnemyCharacter* GetCurrentTarget() const;
 
